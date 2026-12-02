@@ -1,0 +1,422 @@
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from .config import DB_PATH, DEFAULT_GEMINI_MODEL, DEFAULT_READING_PROMPT
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def get_conn():
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS documents (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                source_url TEXT,
+                pdf_filename TEXT,
+                extracted_text TEXT NOT NULL,
+                html_content TEXT,
+                page_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS nodes (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                parent_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+                parent_message_id TEXT,
+                source_kind TEXT NOT NULL,
+                quote_text TEXT,
+                quote_meta_json TEXT,
+                title TEXT NOT NULL,
+                depth INTEGER NOT NULL DEFAULT 0,
+                is_open INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_nodes_document_id ON nodes(document_id);
+            CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id);
+            CREATE INDEX IF NOT EXISTS idx_messages_node_id ON messages(node_id);
+            """
+        )
+
+        # Ensure default settings exist
+        row = conn.execute("SELECT value FROM settings WHERE key = 'default_prompt'").fetchone()
+        if not row:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?)",
+                ("default_prompt", DEFAULT_READING_PROMPT),
+            )
+        row_model = conn.execute("SELECT value FROM settings WHERE key = 'gemini_model'").fetchone()
+        if not row_model:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?)",
+                ("gemini_model", DEFAULT_GEMINI_MODEL),
+            )
+        elif not row_model["value"].strip():
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'gemini_model'",
+                (DEFAULT_GEMINI_MODEL,),
+            )
+
+
+def get_settings() -> dict[str, str]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        data = {r["key"]: r["value"] for r in rows}
+    data.setdefault("default_prompt", DEFAULT_READING_PROMPT)
+    if not data.get("gemini_model", "").strip():
+        data["gemini_model"] = DEFAULT_GEMINI_MODEL
+    return data
+
+
+def update_settings(default_prompt: Optional[str] = None, gemini_model: Optional[str] = None) -> dict[str, str]:
+    with get_conn() as conn:
+        if default_prompt is not None:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('default_prompt', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (default_prompt,),
+            )
+        if gemini_model is not None:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('gemini_model', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (gemini_model.strip(),),
+            )
+    return get_settings()
+
+
+def create_document(
+    title: str,
+    source_type: str,
+    extracted_text: str,
+    source_url: Optional[str] = None,
+    pdf_filename: Optional[str] = None,
+    html_content: Optional[str] = None,
+    page_count: int = 0,
+    doc_id: Optional[str] = None,
+) -> dict[str, Any]:
+    doc_id = doc_id or str(uuid.uuid4())
+    root_node_id = str(uuid.uuid4())
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO documents
+                (id, title, source_type, source_url, pdf_filename, extracted_text, html_content, page_count, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_id, title, source_type, source_url, pdf_filename, extracted_text, html_content, page_count, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO nodes
+                (id, document_id, parent_id, parent_message_id, source_kind, quote_text, quote_meta_json, title, depth, is_open, created_at)
+            VALUES (?, ?, NULL, NULL, 'root', NULL, NULL, '原始主对话', 0, 1, ?)
+            """,
+            (root_node_id, doc_id, now),
+        )
+    return get_document_full(doc_id)  # type: ignore[return-value]
+
+
+def list_documents() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT d.id, d.title, d.source_type, d.source_url, d.pdf_filename, d.page_count,
+                   d.created_at, d.updated_at,
+                   (SELECT COUNT(*) FROM nodes n WHERE n.document_id = d.id AND n.depth > 0) AS branch_count
+            FROM documents d
+            ORDER BY d.updated_at DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_document(doc_id: str) -> Optional[str]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT pdf_filename FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            return None
+        pdf_filename = row["pdf_filename"]
+        conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        return pdf_filename
+
+
+def get_document_row(doc_id: str) -> Optional[dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def _row_to_node(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["is_open"] = bool(d["is_open"])
+    d["quote_meta"] = json.loads(d["quote_meta_json"]) if d.get("quote_meta_json") else None
+    d.pop("quote_meta_json", None)
+    return d
+
+
+def get_document_full(doc_id: str) -> Optional[dict[str, Any]]:
+    with get_conn() as conn:
+        doc_row = conn.execute(
+            """
+            SELECT id, title, source_type, source_url, pdf_filename, html_content,
+                   page_count, created_at, updated_at,
+                   length(extracted_text) AS text_length
+            FROM documents WHERE id = ?
+            """,
+            (doc_id,),
+        ).fetchone()
+        if not doc_row:
+            return None
+
+        node_rows = conn.execute(
+            "SELECT * FROM nodes WHERE document_id = ? ORDER BY created_at ASC",
+            (doc_id,),
+        ).fetchall()
+        nodes = [_row_to_node(r) for r in node_rows]
+
+        msg_rows = conn.execute(
+            """
+            SELECT m.* FROM messages m
+            JOIN nodes n ON m.node_id = n.id
+            WHERE n.document_id = ?
+            ORDER BY m.created_at ASC, m.rowid ASC
+            """,
+            (doc_id,),
+        ).fetchall()
+
+        msgs_by_node: dict[str, list[dict[str, Any]]] = {}
+        for m in msg_rows:
+            msgs_by_node.setdefault(m["node_id"], []).append(dict(m))
+
+        for node in nodes:
+            node["messages"] = msgs_by_node.get(node["id"], [])
+
+        doc = dict(doc_row)
+        doc["nodes"] = nodes
+        return doc
+
+
+def create_branch_node(
+    document_id: str,
+    parent_id: str,
+    source_kind: str,
+    quote_text: str,
+    title: str,
+    parent_message_id: Optional[str] = None,
+    quote_meta: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    node_id = str(uuid.uuid4())
+    now = utc_now()
+    with get_conn() as conn:
+        parent = conn.execute(
+            "SELECT id, depth, document_id FROM nodes WHERE id = ? AND document_id = ?",
+            (parent_id, document_id),
+        ).fetchone()
+        if not parent:
+            raise ValueError("Parent node not found in document")
+
+        depth = int(parent["depth"]) + 1
+        meta_json = json.dumps(quote_meta, ensure_ascii=False) if quote_meta is not None else None
+        conn.execute(
+            """
+            INSERT INTO nodes
+                (id, document_id, parent_id, parent_message_id, source_kind, quote_text, quote_meta_json, title, depth, is_open, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (node_id, document_id, parent_id, parent_message_id, source_kind, quote_text, meta_json, title, depth, now),
+        )
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, document_id))
+        row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+    node = _row_to_node(row)
+    node["messages"] = []
+    return node
+
+
+def update_node(node_id: str, is_open: Optional[bool] = None, title: Optional[str] = None) -> Optional[dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if not row:
+            return None
+        if is_open is not None:
+            conn.execute("UPDATE nodes SET is_open = ? WHERE id = ?", (1 if is_open else 0, node_id))
+        if title is not None and title.strip():
+            conn.execute("UPDATE nodes SET title = ? WHERE id = ?", (title.strip(), node_id))
+        updated = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        msgs = conn.execute(
+            "SELECT * FROM messages WHERE node_id = ? ORDER BY created_at ASC, rowid ASC",
+            (node_id,),
+        ).fetchall()
+    node = _row_to_node(updated)
+    node["messages"] = [dict(m) for m in msgs]
+    return node
+
+
+def delete_node(node_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT depth, document_id FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if not row:
+            return False
+        if row["depth"] == 0:
+            raise ValueError("Cannot delete root conversation node")
+        conn.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (utc_now(), row["document_id"]))
+        return True
+
+
+def add_message(node_id: str, role: str, content: str) -> dict[str, Any]:
+    msg_id = str(uuid.uuid4())
+    now = utc_now()
+    with get_conn() as conn:
+        node = conn.execute("SELECT document_id FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if not node:
+            raise ValueError("Node not found")
+        conn.execute(
+            "INSERT INTO messages (id, node_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+            (msg_id, node_id, role, content, now),
+        )
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, node["document_id"]))
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
+    return dict(row)
+
+
+def edit_user_message_and_truncate(
+    node_id: str,
+    message_id: str,
+    new_content: str,
+) -> tuple[list[dict[str, Any]], str]:
+    """Update a user message, remove subsequent messages in the same node, and return (remaining_messages, node_title)."""
+    now = utc_now()
+    cleaned_content = new_content.strip()
+    if not cleaned_content:
+        raise ValueError("Message content cannot be empty")
+
+    with get_conn() as conn:
+        node = conn.execute("SELECT id, document_id, depth, title FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if not node:
+            raise ValueError("Node not found")
+
+        target = conn.execute(
+            "SELECT rowid, id, role FROM messages WHERE id = ? AND node_id = ?",
+            (message_id, node_id),
+        ).fetchone()
+        if not target:
+            raise ValueError("Message not found in node")
+        if target["role"] != "user":
+            raise ValueError("Only user messages can be edited")
+
+        target_rowid = target["rowid"]
+
+        # Detach any child branch parent_message_id pointing to messages we are removing (preserves child notes!)
+        subsequent_rows = conn.execute(
+            "SELECT id FROM messages WHERE node_id = ? AND rowid > ?",
+            (node_id, target_rowid),
+        ).fetchall()
+        for sub in subsequent_rows:
+            conn.execute(
+                "UPDATE nodes SET parent_message_id = NULL WHERE parent_message_id = ?",
+                (sub["id"],),
+            )
+
+        # Delete messages strictly after target_rowid and update target message
+        conn.execute(
+            "DELETE FROM messages WHERE node_id = ? AND rowid > ?",
+            (node_id, target_rowid),
+        )
+        conn.execute(
+            "UPDATE messages SET content = ?, created_at = ? WHERE id = ?",
+            (cleaned_content, now, message_id),
+        )
+
+        # Check if this edited message is the first message in a branch node; if so, refresh node title
+        first_msg = conn.execute(
+            "SELECT id FROM messages WHERE node_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        node_title = node["title"]
+        if node["depth"] > 0 and first_msg and first_msg["id"] == message_id:
+            q_clean = " ".join(cleaned_content.split())
+            node_title = (q_clean[:34] + "…") if len(q_clean) > 34 else q_clean
+            conn.execute("UPDATE nodes SET title = ? WHERE id = ?", (node_title, node_id))
+
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, node["document_id"]))
+
+        remaining = conn.execute(
+            "SELECT * FROM messages WHERE node_id = ? ORDER BY created_at ASC, rowid ASC",
+            (node_id,),
+        ).fetchall()
+
+    return [dict(m) for m in remaining], node_title
+
+
+def get_node_with_ancestors(node_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return (document_row, ancestor_chain_with_messages) from root down to node_id."""
+    with get_conn() as conn:
+        current = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if not current:
+            raise ValueError("Node not found")
+        doc_row = conn.execute("SELECT * FROM documents WHERE id = ?", (current["document_id"],)).fetchone()
+        if not doc_row:
+            raise ValueError("Document not found")
+
+        chain_rows = [current]
+        pid = current["parent_id"]
+        while pid:
+            parent = conn.execute("SELECT * FROM nodes WHERE id = ?", (pid,)).fetchone()
+            if not parent:
+                break
+            chain_rows.append(parent)
+            pid = parent["parent_id"]
+        chain_rows.reverse()
+
+        chain: list[dict[str, Any]] = []
+        for r in chain_rows:
+            node = _row_to_node(r)
+            msgs = conn.execute(
+                "SELECT * FROM messages WHERE node_id = ? ORDER BY created_at ASC, rowid ASC",
+                (node["id"],),
+            ).fetchall()
+            node["messages"] = [dict(m) for m in msgs]
+            chain.append(node)
+
+        return dict(doc_row), chain

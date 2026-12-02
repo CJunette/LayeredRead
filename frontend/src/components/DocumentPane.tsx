@@ -1,0 +1,397 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { ExternalLink, FileText, Globe, ZoomIn, ZoomOut } from 'lucide-react';
+import { api } from '../api';
+import type { DocumentFull, PdfRect, PendingBranchSelection, TreeNode } from '../types';
+import { MarkdownContent } from './MarkdownContent';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+interface PdfPageViewProps {
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  highlights: TreeNode[];
+  focusedNodeId: string | null;
+  onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
+  onClickBranch: (nodeId: string) => void;
+  registerPageRef: (page: number, el: HTMLDivElement | null) => void;
+}
+
+const PdfPageView: React.FC<PdfPageViewProps> = ({
+  pdfDoc,
+  pageNumber,
+  scale,
+  highlights,
+  focusedNodeId,
+  onSelectPdfText,
+  onClickBranch,
+  registerPageRef,
+}) => {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number }>({ width: 600, height: 800 });
+
+  useEffect(() => {
+    registerPageRef(pageNumber, wrapperRef.current);
+    return () => registerPageRef(pageNumber, null);
+  }, [pageNumber, registerPageRef]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+
+    async function render() {
+      const page = await pdfDoc.getPage(pageNumber);
+      if (cancelled) return;
+
+      const viewport = page.getViewport({ scale });
+      setSize({ width: viewport.width, height: viewport.height });
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      renderTask = page.render({ canvasContext: ctx, viewport });
+      try {
+        await renderTask.promise;
+      } catch {
+        return;
+      }
+
+      if (cancelled) return;
+      const textLayerDiv = textLayerRef.current;
+      if (!textLayerDiv) return;
+      textLayerDiv.innerHTML = '';
+      textLayerDiv.style.setProperty('--scale-factor', String(scale));
+
+      try {
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+        const textLayer = new pdfjsLib.TextLayer({
+          textContentSource: textContent,
+          container: textLayerDiv,
+          viewport,
+        });
+        await textLayer.render();
+      } catch {
+        // TextLayer optional failure shouldn't break canvas rendering
+      }
+    }
+
+    render();
+
+    return () => {
+      cancelled = true;
+      try {
+        renderTask?.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, [pdfDoc, pageNumber, scale]);
+
+  const handleMouseUp = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const text = sel.toString().trim();
+    if (text.length < 2) return;
+
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const range = sel.getRangeAt(0);
+    if (!wrapper.contains(range.commonAncestorContainer)) return;
+
+    const wrapRect = wrapper.getBoundingClientRect();
+    const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1);
+    if (!clientRects.length) return;
+
+    const normalizedRects: PdfRect[] = clientRects.map((r) => ({
+      x: Math.max(0, (r.left - wrapRect.left) / wrapRect.width),
+      y: Math.max(0, (r.top - wrapRect.top) / wrapRect.height),
+      w: Math.min(1, r.width / wrapRect.width),
+      h: Math.min(1, r.height / wrapRect.height),
+    }));
+
+    const firstRect = clientRects[0];
+    onSelectPdfText({
+      sourceKind: 'pdf',
+      quoteText: text,
+      quoteMeta: { page: pageNumber, rects: normalizedRects },
+      anchorX: firstRect.left + firstRect.width / 2,
+      anchorY: firstRect.top,
+    });
+  };
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="pdf-page-wrapper"
+      style={{ width: size.width, height: size.height }}
+      onMouseUp={handleMouseUp}
+    >
+      <span className="pdf-page-num">P.{pageNumber}</span>
+      <canvas ref={canvasRef} />
+      <div ref={textLayerRef} className="pdf-text-layer" />
+      <div className="pdf-highlights-layer">
+        {highlights.map((node) =>
+          (node.quote_meta?.rects || []).map((rect, idx) => (
+            <div
+              key={`${node.id}-${idx}`}
+              className={`pdf-highlight-rect ${focusedNodeId === node.id ? 'focused' : ''}`}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.w * 100}%`,
+                height: `${rect.h * 100}%`,
+              }}
+              title={`PDF 标注 → 点击查看 L${node.depth}：${node.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickBranch(node.id);
+              }}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface DocumentPaneProps {
+  document: DocumentFull;
+  pdfBranches: TreeNode[];
+  focusedNodeId: string | null;
+  jumpToPage: { page: number; seq: number } | null;
+  onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
+  onClickBranch: (nodeId: string) => void;
+}
+
+export const DocumentPane: React.FC<DocumentPaneProps> = ({
+  document,
+  pdfBranches,
+  focusedNodeId,
+  jumpToPage,
+  onSelectPdfText,
+  onClickBranch,
+}) => {
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState<number>(0);
+  const [scale, setScale] = useState<number>(1.15);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
+  const [webViewMode, setWebViewMode] = useState<'webpage' | 'extracted'>(
+    document.source_url ? 'webpage' : 'extracted'
+  );
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    setWebViewMode(document.source_url ? 'webpage' : 'extracted');
+  }, [document.id, document.source_url]);
+
+  const registerPageRef = useMemo(
+    () => (page: number, el: HTMLDivElement | null) => {
+      if (el) pageRefs.current.set(page, el);
+      else pageRefs.current.delete(page);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (document.source_type !== 'pdf') {
+      setPdfDoc(null);
+      setNumPages(0);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPdf(true);
+    setPdfError(null);
+
+    const loadingTask = pdfjsLib.getDocument(api.pdfUrl(document.id));
+    loadingTask.promise
+      .then((loaded) => {
+        if (cancelled) {
+          loaded.destroy();
+          return;
+        }
+        setPdfDoc(loaded);
+        setNumPages(loaded.numPages);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setPdfError(`加载 PDF 失败：${err?.message || String(err)}`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPdf(false);
+      });
+
+    return () => {
+      cancelled = true;
+      loadingTask.destroy().catch(() => {});
+    };
+  }, [document.id, document.source_type]);
+
+  useEffect(() => {
+    if (!jumpToPage) return;
+    const el = pageRefs.current.get(jumpToPage.page);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [jumpToPage]);
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, TreeNode[]>();
+    for (const node of pdfBranches) {
+      const page = node.quote_meta?.page;
+      if (page) {
+        const list = map.get(page) || [];
+        list.push(node);
+        map.set(page, list);
+      }
+    }
+    return map;
+  }, [pdfBranches]);
+
+  return (
+    <section className="pane doc-pane">
+      <div className="pane-header">
+        <div className="pane-title">
+          {document.source_type === 'pdf' ? <FileText size={15} /> : <Globe size={15} />}
+          <span className="pane-title-text" title={document.title}>
+            {document.title}
+          </span>
+        </div>
+
+        {document.source_type === 'pdf' ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginRight: 4 }}>
+              {numPages || document.page_count} 页
+              {pdfBranches.length > 0 ? ` · ${pdfBranches.length} 标注` : ''}
+            </span>
+            <button
+              className="btn btn-icon btn-ghost"
+              title="缩小"
+              onClick={() => setScale((s) => Math.max(0.65, Number((s - 0.15).toFixed(2))))}
+            >
+              <ZoomOut size={14} />
+            </button>
+            <span style={{ fontSize: 11.5, minWidth: 38, textAlign: 'center', color: 'var(--text-secondary)' }}>
+              {Math.round(scale * 100)}%
+            </span>
+            <button
+              className="btn btn-icon btn-ghost"
+              title="放大"
+              onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
+            >
+              <ZoomIn size={14} />
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {document.source_url && (
+              <>
+                <div className="mini-seg">
+                  <button
+                    type="button"
+                    className={`mini-seg-btn ${webViewMode === 'webpage' ? 'active' : ''}`}
+                    onClick={() => setWebViewMode('webpage')}
+                  >
+                    原网页
+                  </button>
+                  <button
+                    type="button"
+                    className={`mini-seg-btn ${webViewMode === 'extracted' ? 'active' : ''}`}
+                    onClick={() => setWebViewMode('extracted')}
+                  >
+                    提取正文
+                  </button>
+                </div>
+                <a
+                  href={document.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-icon btn-ghost"
+                  title="在新标签页打开原网页"
+                >
+                  <ExternalLink size={13} />
+                </a>
+              </>
+            )}
+            {!document.source_url && (
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>导入正文</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {document.source_type === 'url' && document.source_url && webViewMode === 'webpage' ? (
+        <div className="web-iframe-wrap">
+          <iframe
+            key={document.id}
+            className="web-iframe"
+            src={api.webpageUrl(document.id)}
+            title={document.title}
+            sandbox="allow-same-origin allow-scripts allow-popups allow-forms"
+          />
+        </div>
+      ) : (
+        <div className="doc-scroll">
+          {document.source_type === 'pdf' ? (
+            <>
+              {loadingPdf && (
+                <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)', fontSize: 13 }}>
+                  正在渲染原版 PDF...
+                </div>
+              )}
+              {pdfError && <div className="error-banner">{pdfError}</div>}
+              {pdfDoc && (
+                <div className="pdf-pages">
+                  {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
+                    <PdfPageView
+                      key={`${document.id}-p-${pageNum}`}
+                      pdfDoc={pdfDoc}
+                      pageNumber={pageNum}
+                      scale={scale}
+                      highlights={highlightsByPage.get(pageNum) || []}
+                      focusedNodeId={focusedNodeId}
+                      onSelectPdfText={onSelectPdfText}
+                      onClickBranch={onClickBranch}
+                      registerPageRef={registerPageRef}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <article className="web-article">
+              {document.source_url && (
+                <a
+                  className="web-source-link"
+                  href={document.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink size={13} />
+                  {document.source_url}
+                </a>
+              )}
+              <MarkdownContent content={document.html_content || '(暂无正文内容)'} />
+            </article>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};

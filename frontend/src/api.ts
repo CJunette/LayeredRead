@@ -1,0 +1,198 @@
+import type { AppSettings, AuthStatus, ChatMessage, DocumentFull, DocumentSummary, QuoteMeta, TreeNode } from './types';
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.detail) msg = String(data.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getAuthStatus: (refresh = false) =>
+    jsonFetch<AuthStatus>(`/api/auth/status${refresh ? '?refresh=true' : ''}`),
+
+  getSettings: () => jsonFetch<AppSettings>('/api/settings'),
+
+  updateSettings: (body: Partial<AppSettings>) =>
+    jsonFetch<AppSettings>('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  listDocuments: async (): Promise<DocumentSummary[]> => {
+    const res = await jsonFetch<{ documents: DocumentSummary[] }>('/api/documents');
+    return res.documents;
+  },
+
+  getDocument: (docId: string) => jsonFetch<DocumentFull>(`/api/documents/${docId}`),
+
+  uploadPdf: async (file: File): Promise<DocumentFull> => {
+    const form = new FormData();
+    form.append('file', file);
+    return jsonFetch<DocumentFull>('/api/documents/upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  ingestUrl: (url: string) =>
+    jsonFetch<DocumentFull>('/api/documents/url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+
+  ingestText: (content: string, title?: string) =>
+    jsonFetch<DocumentFull>('/api/documents/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, title: title || '' }),
+    }),
+
+  deleteDocument: (docId: string) =>
+    jsonFetch<{ deleted: boolean }>(`/api/documents/${docId}`, { method: 'DELETE' }),
+
+  createBranchNode: (
+    docId: string,
+    payload: {
+      parent_id: string;
+      parent_message_id?: string;
+      source_kind: 'message' | 'pdf';
+      quote_text: string;
+      quote_meta?: QuoteMeta;
+      title?: string;
+    }
+  ) =>
+    jsonFetch<TreeNode>(`/api/documents/${docId}/nodes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateNode: (nodeId: string, payload: { is_open?: boolean; title?: string }) =>
+    jsonFetch<TreeNode>(`/api/nodes/${nodeId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteNode: (nodeId: string) =>
+    jsonFetch<{ deleted: boolean }>(`/api/nodes/${nodeId}`, { method: 'DELETE' }),
+
+  pdfUrl: (docId: string) => `/api/documents/${docId}/pdf`,
+
+  webpageUrl: (docId: string) => `/api/documents/${docId}/webpage`,
+
+  exportMarkdownUrl: (docId: string) => `/api/documents/${docId}/export.md`,
+
+  fetchExportMarkdown: async (docId: string): Promise<string> => {
+    const res = await fetch(`/api/documents/${docId}/export.md`);
+    if (!res.ok) {
+      throw new Error(`导出失败 (${res.status})`);
+    }
+    return res.text();
+  },
+};
+
+export interface StreamHandlers {
+  onUserMessage?: (msg: ChatMessage) => void;
+  onEditedMessages?: (messages: ChatMessage[], title: string) => void;
+  onDelta: (text: string) => void;
+  onDone: (msg: ChatMessage) => void;
+  onError: (message: string) => void;
+}
+
+async function consumeSseStream(
+  url: string,
+  payload: Record<string, unknown>,
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok || !res.body) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.detail) msg = String(data.detail);
+    } catch {
+      // ignore
+    }
+    handlers.onError(msg);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+
+    for (const part of parts) {
+      const line = part.trim();
+      if (!line.startsWith('data:')) continue;
+      const rawJson = line.slice(5).trim();
+      if (!rawJson) continue;
+      try {
+        const ev = JSON.parse(rawJson);
+        if (ev.type === 'user_message' && ev.message) {
+          handlers.onUserMessage?.(ev.message);
+        } else if (ev.type === 'edited_messages' && Array.isArray(ev.messages)) {
+          handlers.onEditedMessages?.(ev.messages, ev.title || '');
+        } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+          handlers.onDelta(ev.text);
+        } else if (ev.type === 'done' && ev.message) {
+          handlers.onDone(ev.message);
+        } else if (ev.type === 'error') {
+          handlers.onError(ev.message || '未知错误');
+        }
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+  }
+}
+
+export function streamNodeChat(
+  nodeId: string,
+  prompt: string,
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  return consumeSseStream(`/api/nodes/${nodeId}/chat/stream`, { prompt }, handlers, signal);
+}
+
+export function streamEditNodeMessage(
+  nodeId: string,
+  messageId: string,
+  prompt: string,
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  return consumeSseStream(
+    `/api/nodes/${nodeId}/messages/${messageId}/edit/stream`,
+    { prompt },
+    handlers,
+    signal
+  );
+}

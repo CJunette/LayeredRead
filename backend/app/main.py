@@ -1,0 +1,399 @@
+import json
+import logging
+import re
+from contextlib import asynccontextmanager
+from typing import Any, Optional
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import database as db
+from .config import FRONTEND_DIST_DIR, PDF_DIR, WEBPAGE_DIR
+from .exporter import export_document_markdown
+from .gemini_client import (
+    build_hierarchical_context,
+    check_auth_status,
+    resolve_effective_model,
+    stream_gemini_response,
+)
+from .ingestion import ensure_cached_webpage, ingest_raw_text, ingest_url, save_uploaded_file
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="MultiLayer Paper Reading System", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- Pydantic Schemas ----------
+
+
+class SettingsUpdate(BaseModel):
+    default_prompt: Optional[str] = None
+    gemini_model: Optional[str] = None
+
+
+class UrlIngestRequest(BaseModel):
+    url: str = Field(..., min_length=3)
+
+
+class RawTextIngestRequest(BaseModel):
+    title: Optional[str] = ""
+    content: str = Field(..., min_length=1)
+
+
+class CreateNodeRequest(BaseModel):
+    parent_id: str
+    parent_message_id: Optional[str] = None
+    source_kind: str = Field(..., pattern="^(message|pdf)$")
+    quote_text: str = Field(..., min_length=1)
+    quote_meta: Optional[dict[str, Any]] = None
+    title: Optional[str] = None
+
+
+class UpdateNodeRequest(BaseModel):
+    is_open: Optional[bool] = None
+    title: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+
+
+# ---------- System & Settings ----------
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/auth/status")
+def auth_status(refresh: bool = False):
+    return check_auth_status(force_refresh=refresh)
+
+
+@app.get("/api/settings")
+def get_settings():
+    cfg = db.get_settings()
+    effective = resolve_effective_model(cfg.get("gemini_model", ""))
+    if effective and effective != cfg.get("gemini_model", ""):
+        cfg = db.update_settings(gemini_model=effective)
+    return cfg
+
+
+@app.put("/api/settings")
+def put_settings(body: SettingsUpdate):
+    return db.update_settings(default_prompt=body.default_prompt, gemini_model=body.gemini_model)
+
+
+# ---------- Documents ----------
+
+
+@app.get("/api/documents")
+def list_documents():
+    return {"documents": db.list_documents()}
+
+
+@app.post("/api/documents/upload")
+async def upload_pdf(file: UploadFile = File(...)):
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    try:
+        ingested = save_uploaded_file(content, file.filename or "document.pdf")
+    except Exception as exc:
+        logger.exception("Failed to parse uploaded file: %s", file.filename)
+        raise HTTPException(status_code=400, detail=f"解析文件失败：{exc}") from exc
+
+    doc = db.create_document(
+        doc_id=ingested["doc_id"],
+        title=ingested["title"],
+        source_type=ingested["source_type"],
+        extracted_text=ingested["extracted_text"],
+        source_url=ingested["source_url"],
+        pdf_filename=ingested["pdf_filename"],
+        html_content=ingested["html_content"],
+        page_count=ingested["page_count"],
+    )
+    return doc
+
+
+@app.post("/api/documents/url")
+async def create_from_url(body: UrlIngestRequest):
+    try:
+        ingested = await ingest_url(body.url)
+    except Exception as exc:
+        logger.exception("Failed to ingest URL: %s", body.url)
+        raise HTTPException(status_code=400, detail=f"抓取网址失败：{exc}") from exc
+
+    doc = db.create_document(
+        doc_id=ingested["doc_id"],
+        title=ingested["title"],
+        source_type=ingested["source_type"],
+        extracted_text=ingested["extracted_text"],
+        source_url=ingested["source_url"],
+        pdf_filename=ingested["pdf_filename"],
+        html_content=ingested["html_content"],
+        page_count=ingested["page_count"],
+    )
+    return doc
+
+
+@app.post("/api/documents/text")
+async def create_from_text(body: RawTextIngestRequest):
+    try:
+        ingested = ingest_raw_text(body.content, title=body.title or "")
+    except Exception as exc:
+        logger.exception("Failed to ingest raw text")
+        raise HTTPException(status_code=400, detail=f"导入内容失败：{exc}") from exc
+
+    doc = db.create_document(
+        doc_id=ingested["doc_id"],
+        title=ingested["title"],
+        source_type=ingested["source_type"],
+        extracted_text=ingested["extracted_text"],
+        source_url=ingested["source_url"],
+        pdf_filename=ingested["pdf_filename"],
+        html_content=ingested["html_content"],
+        page_count=ingested["page_count"],
+    )
+    return doc
+
+
+@app.get("/api/documents/{doc_id}")
+def get_document(doc_id: str):
+    doc = db.get_document_full(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
+@app.delete("/api/documents/{doc_id}")
+def remove_document(doc_id: str):
+    pdf_filename = db.delete_document(doc_id)
+    if pdf_filename is None:
+        # Check if it wasn't found at all vs had no PDF
+        if db.get_document_row(doc_id) is None:
+            pass
+    if pdf_filename:
+        pdf_path = PDF_DIR / pdf_filename
+        pdf_path.unlink(missing_ok=True)
+    (WEBPAGE_DIR / f"{doc_id}.html").unlink(missing_ok=True)
+    return {"deleted": True, "id": doc_id}
+
+
+@app.get("/api/documents/{doc_id}/webpage")
+async def get_document_webpage(doc_id: str):
+    doc = db.get_document_row(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    try:
+        html_path = await ensure_cached_webpage(doc_id, doc.get("source_url"))
+    except Exception as exc:
+        logger.warning("Failed to fetch webpage for iframe preview (%s): %s", doc_id, exc)
+        raise HTTPException(status_code=502, detail=f"加载原网页失败：{exc}") from exc
+    if not html_path or not html_path.exists():
+        raise HTTPException(status_code=404, detail="该文档没有可渲染的原始 HTML 页面")
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/documents/{doc_id}/pdf")
+def get_document_pdf(doc_id: str):
+    doc = db.get_document_row(doc_id)
+    if not doc or not doc.get("pdf_filename"):
+        raise HTTPException(status_code=404, detail="该文档没有关联的 PDF 文件")
+    pdf_path = PDF_DIR / doc["pdf_filename"]
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="PDF 文件在磁盘上不存在")
+    return FileResponse(path=str(pdf_path), media_type="application/pdf", filename=f"{doc['title']}.pdf")
+
+
+@app.get("/api/documents/{doc_id}/export.md")
+def export_markdown(doc_id: str):
+    doc = db.get_document_full(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    md_text = export_document_markdown(doc)
+    safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", doc["title"]).strip()[:80] or "reading-notes"
+    filename = f"{safe_title}-分层阅读笔记.md"
+    encoded = quote(filename)
+    return Response(
+        content=md_text.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+# ---------- Tree Nodes & Streaming Chat ----------
+
+
+@app.post("/api/documents/{doc_id}/nodes")
+def create_node(doc_id: str, body: CreateNodeRequest):
+    short_title = (body.title or "").strip()
+    if not short_title:
+        cleaned = " ".join(body.quote_text.split())
+        short_title = (cleaned[:32] + "…") if len(cleaned) > 32 else cleaned
+    try:
+        node = db.create_branch_node(
+            document_id=doc_id,
+            parent_id=body.parent_id,
+            source_kind=body.source_kind,
+            quote_text=body.quote_text,
+            title=short_title,
+            parent_message_id=body.parent_message_id,
+            quote_meta=body.quote_meta,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return node
+
+
+@app.patch("/api/nodes/{node_id}")
+def patch_node(node_id: str, body: UpdateNodeRequest):
+    node = db.update_node(node_id, is_open=body.is_open, title=body.title)
+    if not node:
+        raise HTTPException(status_code=404, detail="节点不存在")
+    return node
+
+
+@app.delete("/api/nodes/{node_id}")
+def remove_node(node_id: str):
+    try:
+        deleted = db.delete_node(node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="节点不存在")
+    return {"deleted": True, "id": node_id}
+
+
+def _sse(event_type: str, payload: dict[str, Any]) -> str:
+    data = {"type": event_type, **payload}
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/nodes/{node_id}/chat/stream")
+async def stream_chat(node_id: str, body: ChatRequest):
+    try:
+        doc, ancestor_chain = db.get_node_with_ancestors(node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    settings = db.get_settings()
+    model = settings.get("gemini_model", "")
+    # Build context BEFORE inserting new user message so it appears cleanly in <current_user_question>
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt)
+
+    # Save user message immediately
+    user_msg = db.add_message(node_id, "user", body.prompt.strip())
+
+    # If this is the first question in a branch node and title was just the quote excerpt, refine title from question
+    current_node = ancestor_chain[-1]
+    if current_node["depth"] > 0 and len(current_node.get("messages", [])) == 0:
+        q_clean = " ".join(body.prompt.strip().split())
+        if q_clean:
+            new_title = (q_clean[:34] + "…") if len(q_clean) > 34 else q_clean
+            db.update_node(node_id, title=new_title)
+
+    async def event_generator():
+        yield _sse("user_message", {"message": user_msg})
+        chunks: list[str] = []
+        try:
+            async for delta in stream_gemini_response(full_payload, model=model):
+                chunks.append(delta)
+                yield _sse("delta", {"text": delta})
+
+            final_text = "".join(chunks).strip()
+            assistant_msg = db.add_message(node_id, "assistant", final_text)
+            yield _sse("done", {"message": assistant_msg})
+        except Exception as exc:
+            yield _sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/nodes/{node_id}/messages/{message_id}/edit/stream")
+async def edit_message_and_regenerate(node_id: str, message_id: str, body: ChatRequest):
+    try:
+        remaining_messages, updated_title = db.edit_user_message_and_truncate(node_id, message_id, body.prompt)
+        doc, ancestor_chain = db.get_node_with_ancestors(node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Exclude the edited user message itself from prior history so it appears cleanly once in <current_user_question>
+    if ancestor_chain and ancestor_chain[-1]["messages"]:
+        ancestor_chain[-1]["messages"] = [
+            m for m in ancestor_chain[-1]["messages"] if m["id"] != message_id
+        ]
+
+    settings = db.get_settings()
+    model = settings.get("gemini_model", "")
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt)
+
+    async def event_generator():
+        yield _sse("edited_messages", {"messages": remaining_messages, "title": updated_title})
+        chunks: list[str] = []
+        try:
+            async for delta in stream_gemini_response(full_payload, model=model):
+                chunks.append(delta)
+                yield _sse("delta", {"text": delta})
+
+            final_text = "".join(chunks).strip()
+            assistant_msg = db.add_message(node_id, "assistant", final_text)
+            yield _sse("done", {"message": assistant_msg})
+        except Exception as exc:
+            yield _sse("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------- Static Frontend Hosting ----------
+
+if FRONTEND_DIST_DIR.exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found")
+        candidate = FRONTEND_DIST_DIR / full_path
+        if full_path and candidate.exists() and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
