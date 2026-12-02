@@ -594,6 +594,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                   <ChatWindow
                                     node={node}
                                     allNodes={allNodes}
+                                    focusedNodeId={focusedNodeId}
                                     streamingText={streamingByNode[node.id] ?? null}
                                     errorText={errorByNode[node.id] ?? null}
                                     placeholder={t.branchPlaceholder}

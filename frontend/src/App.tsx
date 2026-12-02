@@ -541,6 +541,7 @@ export default function App() {
               <ChatWindow
                 node={rootNode}
                 allNodes={currentDoc.nodes}
+                focusedNodeId={focusedNodeId}
                 streamingText={streamingByNode[rootNode.id] ?? null}
                 errorText={errorByNode[rootNode.id] ?? null}
                 placeholder={t.rootChatPlaceholder}

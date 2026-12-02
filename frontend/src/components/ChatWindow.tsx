@@ -7,6 +7,7 @@ import { MarkdownContent } from './MarkdownContent';
 interface ChatWindowProps {
   node: TreeNode;
   allNodes: TreeNode[];
+  focusedNodeId?: string | null;
   streamingText: string | null;
   errorText: string | null;
   placeholder: string;
@@ -22,6 +23,7 @@ interface ChatWindowProps {
 export const ChatWindow: React.FC<ChatWindowProps> = ({
   node,
   allNodes,
+  focusedNodeId = null,
   streamingText,
   errorText,
   placeholder,
@@ -286,6 +288,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   <MarkdownContent
                     content={msg.content}
                     childBranches={childBranches}
+                    activeBranchId={focusedNodeId}
                     onClickBranch={onClickBranch}
                   />
                   {childBranches.length > 0 && (
@@ -294,7 +297,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                         <button
                           key={child.id}
                           type="button"
-                          className="child-chip"
+                          className={`child-chip ${focusedNodeId === child.id ? 'active-branch' : ''}`}
                           onClick={() => onClickBranch(child.id)}
                           title={t.chipTooltip(child.depth, child.title)}
                         >

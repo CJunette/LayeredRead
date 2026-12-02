@@ -8,6 +8,7 @@ import type { TreeNode } from '../types';
 interface MarkdownContentProps {
   content: string;
   childBranches?: TreeNode[];
+  activeBranchId?: string | null;
   onClickBranch?: (nodeId: string) => void;
   className?: string;
 }
@@ -179,6 +180,7 @@ function applyQuoteHighlights(container: HTMLElement, branches: TreeNode[]) {
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   content,
   childBranches = [],
+  activeBranchId = null,
   onClickBranch,
   className = '',
 }) => {
@@ -189,6 +191,17 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
     if (!ref.current) return;
     applyQuoteHighlights(ref.current, childBranches);
   }, [content, branchKey]);
+
+  // Toggle active blue border on matching <mark> spans without rebuilding DOM marks
+  useEffect(() => {
+    if (!ref.current) return;
+    const marks = ref.current.querySelectorAll('mark.branch-highlight');
+    marks.forEach((el) => {
+      const m = el as HTMLElement;
+      const isMatch = Boolean(activeBranchId && m.dataset.branchId === activeBranchId);
+      m.classList.toggle('active-branch', isMatch);
+    });
+  }, [activeBranchId, content, branchKey]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
