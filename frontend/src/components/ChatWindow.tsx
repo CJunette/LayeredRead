@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, CornerDownRight, Pencil, RotateCcw, Send, Sparkles, Square } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { PendingBranchSelection, TreeNode } from '../types';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -32,6 +33,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onSelectMessageText,
   onClickBranch,
 }) => {
+  const { t } = useI18n();
   const [input, setInput] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -170,7 +172,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         {node.messages.length === 0 && !isStreaming && (
           <div className="empty-state" style={{ padding: '24px 16px' }}>
             <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              {node.depth === 0 ? '尚未生成首轮论文精读' : '在下方输入问题，开始针对标注片段的深入追问'}
+              {node.depth === 0 ? t.emptyRootMsg : t.emptyBranchMsg}
             </div>
             {emptyActionLabel && onEmptyAction && (
               <button className="btn btn-primary" onClick={onEmptyAction}>
@@ -214,9 +216,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <span className={`msg-role-tag ${msg.role}`}>
                   {msg.role === 'user'
                     ? node.depth === 0 && index === 0
-                      ? '阅读提示词'
-                      : '你的提问'
-                    : 'Gemini 回复 · 划选文字可开扩展窗口'}
+                      ? t.roleReadingPrompt
+                      : t.roleYourQuestion
+                    : t.roleAssistantHint}
                 </span>
 
                 {msg.role === 'user' && onEditMessage && !isStreaming && !isEditing && (
@@ -224,10 +226,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     type="button"
                     className="msg-edit-btn"
                     onClick={startEdit}
-                    title="编辑此条内容并重新生成回复"
+                    title={t.editBtnTitle}
                   >
                     <Pencil size={11} />
-                    编辑
+                    {t.editBtn}
                   </button>
                 )}
               </div>
@@ -254,11 +256,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     />
                     <div className="msg-edit-actions">
                       <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        ⌘/Ctrl+Enter 保存并重生成 · 将替换此条之后的回复
+                        {t.editHint}
                       </span>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button type="button" className="btn" style={{ height: 27, fontSize: 12 }} onClick={cancelEdit}>
-                          取消
+                          {t.cancelBtn}
                         </button>
                         <button
                           type="button"
@@ -268,7 +270,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           onClick={confirmEdit}
                         >
                           <RotateCcw size={12} />
-                          保存并重新生成
+                          {t.saveRegenBtn}
                         </button>
                       </div>
                     </div>
@@ -294,7 +296,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           type="button"
                           className="child-chip"
                           onClick={() => onClickBranch(child.id)}
-                          title={`点击打开/聚焦 L${child.depth} 扩展窗口：${child.title}`}
+                          title={t.chipTooltip(child.depth, child.title)}
                         >
                           <CornerDownRight size={12} />
                           <span>L{child.depth}</span>
@@ -312,7 +314,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         {isStreaming && (
           <div className="msg-item">
             <div className="msg-meta">
-              <span className="msg-role-tag assistant">Gemini 正在思考与生成...</span>
+              <span className="msg-role-tag assistant">{t.streamingHeader}</span>
             </div>
             <div className="msg-bubble assistant">
               {streamingText ? (
@@ -322,7 +324,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 </>
               ) : (
                 <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                  正在调用本地 Gemini 账号生成回复...
+                  {t.streamingWaiting}
                   <span className="streaming-cursor" />
                 </span>
               )}
@@ -338,10 +340,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             type="button"
             className="scroll-bottom-btn"
             onClick={scrollToBottom}
-            title="跳回底部最新内容"
+            title={t.backToBottomTitle}
           >
             <ArrowDown size={13} />
-            {isStreaming ? '正在生成 · 回到底部' : '回到底部'}
+            {isStreaming ? t.backToBottomStreaming : t.backToBottom}
           </button>
         )}
       </div>
@@ -366,7 +368,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             className="btn"
             style={{ height: 38, color: 'var(--danger)' }}
             onClick={() => onStopStream(node.id)}
-            title="停止生成"
+            title={t.stopStreamTitle}
           >
             <Square size={14} />
           </button>
@@ -376,7 +378,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             style={{ height: 38 }}
             disabled={!input.trim() || isStreaming}
             onClick={handleSend}
-            title="发送 (⌘+Enter / Ctrl+Enter)"
+            title={t.sendTitle}
           >
             <Send size={14} />
           </button>

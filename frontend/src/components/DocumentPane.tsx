@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ExternalLink, FileText, Globe, ZoomIn, ZoomOut } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { DocumentFull, PdfRect, PendingBranchSelection, TreeNode } from '../types';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -29,6 +30,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
   onClickBranch,
   registerPageRef,
 }) => {
+  const { t } = useI18n();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -155,7 +157,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
                 width: `${rect.w * 100}%`,
                 height: `${rect.h * 100}%`,
               }}
-              title={`PDF 标注 → 点击查看 L${node.depth}：${node.title}`}
+              title={t.pdfHighlightTip(node.depth, node.title)}
               onClick={(e) => {
                 e.stopPropagation();
                 onClickBranch(node.id);
@@ -185,6 +187,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
   onSelectPdfText,
   onClickBranch,
 }) => {
+  const { t } = useI18n();
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState<number>(0);
   const [scale, setScale] = useState<number>(1.15);
@@ -230,7 +233,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
       })
       .catch((err) => {
         if (!cancelled) {
-          setPdfError(`加载 PDF 失败：${err?.message || String(err)}`);
+          setPdfError(t.pdfLoadFailed(err?.message || String(err)));
         }
       })
       .finally(() => {
@@ -277,12 +280,12 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
         {document.source_type === 'pdf' ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginRight: 4 }}>
-              {numPages || document.page_count} 页
-              {pdfBranches.length > 0 ? ` · ${pdfBranches.length} 标注` : ''}
+              {t.pagesCount(numPages || document.page_count)}
+              {pdfBranches.length > 0 ? ` · ${t.annotationsCount(pdfBranches.length)}` : ''}
             </span>
             <button
               className="btn btn-icon btn-ghost"
-              title="缩小"
+              title={t.zoomOut}
               onClick={() => setScale((s) => Math.max(0.65, Number((s - 0.15).toFixed(2))))}
             >
               <ZoomOut size={14} />
@@ -292,7 +295,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
             </span>
             <button
               className="btn btn-icon btn-ghost"
-              title="放大"
+              title={t.zoomIn}
               onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
             >
               <ZoomIn size={14} />
@@ -308,14 +311,14 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                     className={`mini-seg-btn ${webViewMode === 'webpage' ? 'active' : ''}`}
                     onClick={() => setWebViewMode('webpage')}
                   >
-                    原网页
+                    {t.originalWebpage}
                   </button>
                   <button
                     type="button"
                     className={`mini-seg-btn ${webViewMode === 'extracted' ? 'active' : ''}`}
                     onClick={() => setWebViewMode('extracted')}
                   >
-                    提取正文
+                    {t.extractedText}
                   </button>
                 </div>
                 <a
@@ -323,14 +326,14 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-icon btn-ghost"
-                  title="在新标签页打开原网页"
+                  title={t.openInNewTab}
                 >
                   <ExternalLink size={13} />
                 </a>
               </>
             )}
             {!document.source_url && (
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>导入正文</span>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{t.importedTextBadge}</span>
             )}
           </div>
         )}
@@ -352,7 +355,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
             <>
               {loadingPdf && (
                 <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)', fontSize: 13 }}>
-                  正在渲染原版 PDF...
+                  {t.renderingPdf}
                 </div>
               )}
               {pdfError && <div className="error-banner">{pdfError}</div>}
@@ -387,7 +390,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                   {document.source_url}
                 </a>
               )}
-              <MarkdownContent content={document.html_content || '(暂无正文内容)'} />
+              <MarkdownContent content={document.html_content || t.noBodyContent} />
             </article>
           )}
         </div>

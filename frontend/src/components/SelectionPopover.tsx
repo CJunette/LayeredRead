@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CornerDownRight, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { PendingBranchSelection } from '../types';
 
 interface SelectionPopoverProps {
@@ -13,12 +14,12 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   onSubmit,
   onCancel,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [question, setQuestion] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
-  // Reset to compact pill whenever the user makes a new selection
   useEffect(() => {
     setExpanded(false);
     setQuestion('');
@@ -30,7 +31,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     }
   }, [expanded]);
 
-  // While showing the compact pill, dismiss automatically if user clears/changes selection
   useEffect(() => {
     if (expanded) return;
     const handleSelectionChange = () => {
@@ -50,7 +50,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     };
   }, [expanded, onCancel]);
 
-  // Once expanded into the ask dialog, dismiss on click-outside or Escape
   useEffect(() => {
     if (!expanded) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -79,21 +78,15 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   };
 
   if (!expanded) {
-    // Compact floating pill positioned right ABOVE the top of the selection
-    const pillLeft = Math.min(Math.max(72, selection.anchorX), window.innerWidth - 72);
+    const pillLeft = Math.min(Math.max(84, selection.anchorX), window.innerWidth - 84);
     const pillTop = Math.max(60, selection.anchorY - 10);
 
     return (
-      <div
-        ref={popRef}
-        className="selection-pill-wrap"
-        style={{ left: pillLeft, top: pillTop }}
-      >
+      <div ref={popRef} className="selection-pill-wrap" style={{ left: pillLeft, top: pillTop }}>
         <button
           type="button"
           className="selection-pill-btn"
           onMouseDown={(e) => {
-            // Keep browser selection intact until we open the dialog
             e.preventDefault();
             e.stopPropagation();
           }}
@@ -101,16 +94,15 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             e.stopPropagation();
             setExpanded(true);
           }}
-          title="针对所选文字展开下一层级追问"
+          title={t.pillTitle}
         >
           <CornerDownRight size={13} />
-          <span>展开追问</span>
+          <span>{t.pillBtn}</span>
         </button>
       </div>
     );
   }
 
-  // Expanded input dialog cleanly clamped inside viewport
   const dialogLeft = Math.min(Math.max(12, selection.anchorX - 170), window.innerWidth - 356);
   const preferAbove = selection.anchorY > 250;
   const dialogTop = preferAbove
@@ -132,8 +124,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         >
           <CornerDownRight size={13} style={{ color: 'var(--accent)' }} />
           {selection.sourceKind === 'pdf'
-            ? `标注 PDF 第 ${selection.quoteMeta?.page || '?'} 页并开启扩展窗口`
-            : '针对选中内容开启下一层扩展窗口'}
+            ? t.popPdfHeader(selection.quoteMeta?.page || '?')
+            : t.popMsgHeader}
         </span>
         <button className="btn btn-icon btn-ghost" style={{ width: 22, height: 22 }} onClick={onCancel}>
           <X size={13} />
@@ -146,7 +138,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         ref={inputRef}
         className="chat-textarea"
         rows={2}
-        placeholder="输入你想进一步追问或没读懂的问题... (⌘+Enter / Ctrl+Enter 发送)"
+        placeholder={t.popPlaceholder}
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
         onKeyDown={(e) => {
@@ -158,14 +150,14 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       />
 
       <div className="selection-popover-actions">
-        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Esc 取消 · ⌘/Ctrl+Enter 发送</span>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.popHint}</span>
         <button
           className="btn btn-primary"
           style={{ height: 28, fontSize: 12 }}
           disabled={!question.trim()}
           onClick={handleConfirm}
         >
-          开启扩展追问
+          {t.popSubmit}
         </button>
       </div>
     </div>

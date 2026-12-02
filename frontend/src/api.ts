@@ -92,12 +92,13 @@ export const api = {
 
   webpageUrl: (docId: string) => `/api/documents/${docId}/webpage`,
 
-  exportMarkdownUrl: (docId: string) => `/api/documents/${docId}/export.md`,
+  exportMarkdownUrl: (docId: string, lang: 'en' | 'zh' = 'zh') =>
+    `/api/documents/${docId}/export.md?lang=${lang}`,
 
-  fetchExportMarkdown: async (docId: string): Promise<string> => {
-    const res = await fetch(`/api/documents/${docId}/export.md`);
+  fetchExportMarkdown: async (docId: string, lang: 'en' | 'zh' = 'zh'): Promise<string> => {
+    const res = await fetch(`/api/documents/${docId}/export.md?lang=${lang}`);
     if (!res.ok) {
-      throw new Error(`导出失败 (${res.status})`);
+      throw new Error(`Export failed (${res.status})`);
     }
     return res.text();
   },

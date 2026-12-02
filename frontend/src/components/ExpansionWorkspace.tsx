@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, EyeOff, FileText, Layers } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { PendingBranchSelection, TreeNode } from '../types';
 import { ChatWindow } from './ChatWindow';
 import { QuestionTree } from './QuestionTree';
@@ -101,6 +102,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   onSelectMessageText,
   onJumpToPdfPage,
 }) => {
+  const { t } = useI18n();
   const boardInnerRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const colBodyRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -388,10 +390,10 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
               <Layers size={24} />
             </div>
             <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-main)' }}>
-              横向逐层扩展区（L1 → L2 → L3 → ...）
+              {t.boardEmptyTitle}
             </div>
             <div style={{ fontSize: 12.5, maxWidth: 320, lineHeight: 1.65 }}>
-              划选<b>中间主对话</b>或<b>左侧 PDF</b>中的文字即可在右侧开启 L1 扩展窗口；在扩展窗口中继续划词，新一层窗口会依次向右无限延伸展开并自动连线。
+              {t.boardEmptyDesc}
             </div>
           </div>
         ) : (
@@ -439,8 +441,8 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                   <div className="layer-column" style={{ width: colWidth }}>
                     <div className="layer-column-header">
                       <span className={`depth-badge ${depthBadgeClass(depth)}`}>L{depth}</span>
-                      <span className="layer-column-title">第 {depth} 层扩展</span>
-                      <span className="layer-column-count">{nodes.length} 个窗口</span>
+                      <span className="layer-column-title">{t.layerHeader(depth)}</span>
+                      <span className="layer-column-count">{t.layerWinCount(nodes.length)}</span>
                     </div>
 
                     <div
@@ -477,7 +479,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                 e.stopPropagation();
                                 toggleCardCollapsed(node.id);
                               }}
-                              title={isCollapsed ? '点击展开此窗口' : '点击折叠此窗口（仅保留标题路径）'}
+                              title={isCollapsed ? t.headerExpandTip : t.headerCollapseTip}
                             >
                               <div className="breadcrumb">
                                 {path.map((p, idx) => (
@@ -492,9 +494,9 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                         textOverflow: 'ellipsis',
                                         whiteSpace: 'nowrap',
                                       }}
-                                      title={p.title}
+                                      title={p.depth === 0 ? t.breadcrumbRoot : p.title}
                                     >
-                                      {p.depth === 0 ? '主对话' : p.title}
+                                      {p.depth === 0 ? t.breadcrumbRoot : p.title}
                                     </span>
                                   </React.Fragment>
                                 ))}
@@ -519,14 +521,14 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                   type="button"
                                   className="btn btn-ghost"
                                   style={{ height: 22, padding: '0 6px', fontSize: 11, gap: 4 }}
-                                  title="隐藏此扩展窗口（保留在提问树中，随时可再打开；删除请在提问树操作）"
+                                  title={t.hideBtnTitle}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onToggleNodeOpen(node.id, false);
                                   }}
                                 >
                                   <EyeOff size={12} />
-                                  隐藏
+                                  {t.hideBtn}
                                 </button>
                               </div>
                             </div>
@@ -538,10 +540,10 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                     <div className="quote-banner-src">
                                       <span>
                                         {node.source_kind === 'pdf'
-                                          ? `标注自 PDF 第 ${pdfPage || '?'} 页`
+                                          ? t.quotedFromPdf(pdfPage || '?')
                                           : node.depth === 1
-                                          ? '标注自原始主对话'
-                                          : `标注自 L${node.depth - 1} 扩展回复`}
+                                          ? t.quotedFromRoot
+                                          : t.quotedFromLayer(node.depth - 1)}
                                       </span>
                                       {pdfPage && (
                                         <button
@@ -554,7 +556,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                           }}
                                         >
                                           <FileText size={11} />
-                                          定位原文
+                                          {t.locatePdfBtn}
                                         </button>
                                       )}
                                     </div>
@@ -568,7 +570,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                     allNodes={allNodes}
                                     streamingText={streamingByNode[node.id] ?? null}
                                     errorText={errorByNode[node.id] ?? null}
-                                    placeholder="继续追问... (⌘/Ctrl+Enter 发送；划选上方回复将在更右侧展开 L+1)"
+                                    placeholder={t.branchPlaceholder}
                                     onSendMessage={onSendMessage}
                                     onEditMessage={onEditMessage}
                                     onStopStream={onStopStream}
@@ -591,7 +593,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                     className={`layer-col-resizer ${resizingDepth === depth ? 'active' : ''}`}
                     onMouseDown={(e) => startResizeLayer(depth, e)}
                     onDoubleClick={() => resetLayerWidth(depth)}
-                    title="左右拖动调整该层宽度（双击恢复默认宽度）"
+                    title={t.resizeHandleTip}
                   />
                 </div>
               );

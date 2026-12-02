@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, Eye, FileCode2, Loader2, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import { MarkdownContent } from './MarkdownContent';
 
 interface ExportMarkdownModalProps {
@@ -14,6 +15,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   docTitle,
   onClose,
 }) => {
+  const { lang, t } = useI18n();
   const [markdown, setMarkdown] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,12 +27,12 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     setLoading(true);
     setError(null);
     api
-      .fetchExportMarkdown(docId)
+      .fetchExportMarkdown(docId, lang)
       .then((text) => {
         if (!cancelled) setMarkdown(text);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载 Markdown 失败');
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Export failed');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -38,7 +40,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [docId]);
+  }, [docId, lang]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -65,7 +67,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   };
 
   const handleDownload = () => {
-    window.location.href = api.exportMarkdownUrl(docId);
+    window.location.href = api.exportMarkdownUrl(docId, lang);
   };
 
   const lineCount = markdown ? markdown.split('\n').length : 0;
@@ -75,7 +77,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
       <div className="modal-card export-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-            <span>导出分层阅读笔记（Markdown）</span>
+            <span>{t.exportModalTitle}</span>
             <span
               style={{
                 fontSize: 12,
@@ -87,7 +89,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
               }}
             >
               {docTitle}
-              {!loading && !error ? ` · ${markdown.length} 字符 / ${lineCount} 行` : ''}
+              {!loading && !error ? ` · ${t.exportStats(markdown.length, lineCount)}` : ''}
             </span>
           </div>
 
@@ -97,7 +99,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
         </div>
 
         <div className="export-modal-toolbar">
-          <div className="tab-row" style={{ width: 220 }}>
+          <div className="tab-row" style={{ width: 240 }}>
             <button
               type="button"
               className={`tab-btn ${viewMode === 'source' ? 'active' : ''}`}
@@ -105,7 +107,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
               style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
             >
               <FileCode2 size={13} />
-              Markdown 源码
+              {t.tabSource}
             </button>
             <button
               type="button"
@@ -114,7 +116,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
               style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
             >
               <Eye size={13} />
-              渲染预览
+              {t.tabPreview}
             </button>
           </div>
 
@@ -126,7 +128,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
               onClick={handleDownload}
             >
               <Download size={14} />
-              下载 .md 文件
+              {t.downloadMdBtn}
             </button>
             <button
               type="button"
@@ -135,7 +137,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
               onClick={handleCopy}
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
-              {copied ? '已复制完整 Markdown' : '一键复制完整 MD'}
+              {copied ? t.copiedMdBtn : t.copyMdBtn}
             </button>
           </div>
         </div>
@@ -144,7 +146,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
           {loading ? (
             <div className="empty-state">
               <Loader2 size={22} className="spin" style={{ color: 'var(--accent)' }} />
-              <span style={{ fontSize: 13 }}>正在整理分层阅读笔记...</span>
+              <span style={{ fontSize: 13 }}>{t.exportLoading}</span>
             </div>
           ) : error ? (
             <div className="error-banner">{error}</div>

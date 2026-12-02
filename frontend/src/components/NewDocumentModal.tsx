@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { FileUp, Globe, Loader2, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { DocumentFull } from '../types';
 
 interface NewDocumentModalProps {
@@ -14,6 +15,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   onClose,
   onCreated,
 }) => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'file' | 'url' | 'text'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -33,24 +35,18 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
     try {
       let doc: DocumentFull;
       if (tab === 'file') {
-        if (!selectedFile) {
-          throw new Error('请先选择一个 PDF / HTML / Markdown 文件');
-        }
+        if (!selectedFile) throw new Error(t.errNoFile);
         doc = await api.uploadPdf(selectedFile);
       } else if (tab === 'url') {
-        if (!url.trim()) {
-          throw new Error('请输入论文或网页网址');
-        }
+        if (!url.trim()) throw new Error(t.errNoUrl);
         doc = await api.ingestUrl(url.trim());
       } else {
-        if (!rawContent.trim()) {
-          throw new Error('请粘贴要阅读的文章正文或 HTML 内容');
-        }
+        if (!rawContent.trim()) throw new Error(t.errNoText);
         doc = await api.ingestText(rawContent.trim(), rawTitle.trim());
       }
       onCreated(doc, prompt.trim() || defaultPrompt, autoRead);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '导入失败');
+      setError(err instanceof Error ? err.message : 'Import failed');
     } finally {
       setLoading(false);
     }
@@ -60,7 +56,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>导入论文 PDF、网页链接或正文</span>
+          <span>{t.importModalTitle}</span>
           <button className="btn btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
           </button>
@@ -74,21 +70,21 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                 className={`tab-btn ${tab === 'file' ? 'active' : ''}`}
                 onClick={() => setTab('file')}
               >
-                📄 上传 PDF / HTML
+                {t.tabFile}
               </button>
               <button
                 type="button"
                 className={`tab-btn ${tab === 'url' ? 'active' : ''}`}
                 onClick={() => setTab('url')}
               >
-                🌐 网页 / 论文链接
+                {t.tabUrl}
               </button>
               <button
                 type="button"
                 className={`tab-btn ${tab === 'text' ? 'active' : ''}`}
                 onClick={() => setTab('text')}
               >
-                📋 粘贴正文
+                {t.tabText}
               </button>
             </div>
 
@@ -123,14 +119,14 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13.5 }}>{selectedFile.name}</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                      {(selectedFile.size / 1024 / 1024).toFixed(2)} MB · 点击更换文件
+                      {(selectedFile.size / 1024 / 1024).toFixed(2)} MB · {t.changeFileHint}
                     </div>
                   </div>
                 ) : (
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>拖拽文件到这里，或点击选择文件</div>
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{t.dropzoneTitle}</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                      支持 .pdf（原版渲染+划词标注）以及 .html / .htm / .md / .txt
+                      {t.dropzoneSub}
                     </div>
                   </div>
                 )}
@@ -139,20 +135,20 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
 
             {tab === 'url' && (
               <div>
-                <label className="field-label">网页或论文网址</label>
+                <label className="field-label">{t.urlLabel}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Globe size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
                   <input
                     className="text-input"
                     type="text"
-                    placeholder="例如 https://arxiv.org/abs/1706.03762 或任意 HTML 网页/博客链接"
+                    placeholder={t.urlPlaceholder}
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
                     autoFocus
                   />
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                  支持任意公开 HTML 网页、论文链接及本地 file:// 路径；arXiv abs 链接会自动优先拉取 PDF（失败则自动退回 HTML 网页）。
+                  {t.urlHint}
                 </div>
               </div>
             )}
@@ -160,21 +156,21 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
             {tab === 'text' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
-                  <label className="field-label">标题（可选，留空自动提取）</label>
+                  <label className="field-label">{t.pasteTitleLabel}</label>
                   <input
                     className="text-input"
                     type="text"
-                    placeholder="例如 论文标题或文章名"
+                    placeholder={t.pasteTitlePlaceholder}
                     value={rawTitle}
                     onChange={(e) => setRawTitle(e.target.value)}
                   />
                 </div>
                 <div>
-                  <label className="field-label">粘贴网页正文、Markdown 或 HTML 源码</label>
+                  <label className="field-label">{t.pasteBodyLabel}</label>
                   <textarea
                     className="text-area"
                     rows={6}
-                    placeholder="适用于需要登录或有防爬虫限制的网页，直接全选复制粘贴即可..."
+                    placeholder={t.pasteBodyPlaceholder}
                     value={rawContent}
                     onChange={(e) => setRawContent(e.target.value)}
                     autoFocus
@@ -184,7 +180,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
             )}
 
             <div>
-              <label className="field-label">本次初始阅读提示词（默认沿用全局设置）</label>
+              <label className="field-label">{t.initialPromptLabel}</label>
               <textarea
                 className="text-area"
                 rows={5}
@@ -199,7 +195,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                 checked={autoRead}
                 onChange={(e) => setAutoRead(e.target.checked)}
               />
-              <span>导入完成后立即用 Gemini 自动开始首轮精读</span>
+              <span>{t.autoReadCheck}</span>
             </label>
 
             {error && <div className="error-banner">{error}</div>}
@@ -207,16 +203,16 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={onClose} disabled={loading}>
-              取消
+              {t.cancelBtn}
             </button>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? (
                 <>
                   <Loader2 size={14} className="spin" />
-                  正在解析导入...
+                  {t.importingBtn}
                 </>
               ) : (
-                '导入并开始阅读'
+                t.importSubmitBtn
               )}
             </button>
           </div>

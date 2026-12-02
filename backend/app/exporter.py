@@ -3,9 +3,17 @@ from datetime import datetime
 from typing import Any
 
 
-def _format_source_badge(node: dict[str, Any]) -> str:
+def _format_source_badge(node: dict[str, Any], lang: str = "zh") -> str:
     kind = node.get("source_kind")
     meta = node.get("quote_meta") or {}
+    if lang == "en":
+        if kind == "pdf":
+            page = meta.get("page")
+            return f"PDF p.{page}" if page else "PDF highlight"
+        if kind == "message":
+            depth = node.get("depth", 1)
+            return "From Root" if depth == 1 else f"From L{depth - 1}"
+        return "Root"
     if kind == "pdf":
         page = meta.get("page")
         return f"PDF 第 {page} 页" if page else "PDF 原文标注"
@@ -232,7 +240,7 @@ def _snap_block_span_to_safe_lines(raw_md: str, start: int, end: int) -> tuple[i
     return snapped_start, snapped_end
 
 
-def _format_clean_quote_excerpt(clean_md: str, branch_num: str) -> str:
+def _format_clean_quote_excerpt(clean_md: str, branch_num: str, lang: str = "zh") -> str:
     """Keep short/medium quotes in full clean Markdown; gracefully abbreviate giant multi-section quotes."""
     lines = clean_md.strip().splitlines()
     if len(lines) <= 14:
@@ -240,6 +248,12 @@ def _format_clean_quote_excerpt(clean_md: str, branch_num: str) -> str:
     head = "\n".join(lines[:7]).rstrip()
     tail = "\n".join(lines[-3:]).lstrip()
     omitted = len(lines) - 10
+    if lang == "en":
+        return (
+            f"{head}\n\n"
+            f"...({omitted} lines omitted — see full span marked `🔖 [Branch {branch_num} Quote Start ~ End]` above)...\n\n"
+            f"{tail}"
+        )
     return (
         f"{head}\n\n"
         f"...（中间省略 {omitted} 行，完整原文见上层 `🔖 【分支 {branch_num} 引用起 ~ 止】` 标记区间）...\n\n"
@@ -250,6 +264,7 @@ def _format_clean_quote_excerpt(clean_md: str, branch_num: str) -> str:
 def _annotate_parent_message(
     raw_content: str,
     child_entries: list[tuple[str, dict[str, Any]]],
+    lang: str = "zh",
 ) -> tuple[str, dict[str, str]]:
     """
     1. Demote internal AI headings so document outline stays clean.
@@ -287,29 +302,35 @@ def _annotate_parent_message(
         is_block = ("\n" in matched) or _is_table_line(enclosing_line) or (len(matched) > 160)
         if is_block:
             b_start, b_end = _snap_block_span_to_safe_lines(base, start, end)
-            clean_quotes[child["id"]] = _format_clean_quote_excerpt(base[b_start:b_end], num)
+            clean_quotes[child["id"]] = _format_clean_quote_excerpt(base[b_start:b_end], num, lang=lang)
             block_spans.append((b_start, b_end, num, depth, child["id"]))
         else:
             clean_quotes[child["id"]] = matched.strip()
             inline_spans.append((start, end, num, depth, child["id"]))
 
     # Phase 2: Collect all zero-width insertions on `base` so overlapping nested spans NEVER collide!
-    # Tuple: (offset, order_tiebreaker, insertion_text)
-    # At the same offset: closing tags come before opening tags of new spans; outer block starts come before inner starts.
     insertions: list[tuple[int, int, str]] = []
 
     for b_start, b_end, num, depth, _cid in block_spans:
         prefix = "" if (b_start == 0 or base[b_start - 1] == "\n") else "\n"
-        insertions.append(
-            (b_start, 10, f"{prefix}\n> 🔖 **【分支 `{num}` · L{depth} 引用范围开始】**\n\n")
-        )
-        insertions.append(
-            (b_end, 40, f"\n\n> 🔖 **【分支 `{num}` · L{depth} 引用范围结束 → 详见下方分支 `{num}`】**\n")
-        )
+        if lang == "en":
+            insertions.append((b_start, 10, f"{prefix}\n> 🔖 **[Branch `{num}` · L{depth} Quote Start]**\n\n"))
+            insertions.append((b_end, 40, f"\n\n> 🔖 **[Branch `{num}` · L{depth} Quote End → see Branch `{num}` below]**\n"))
+        else:
+            insertions.append(
+                (b_start, 10, f"{prefix}\n> 🔖 **【分支 `{num}` · L{depth} 引用范围开始】**\n\n")
+            )
+            insertions.append(
+                (b_end, 40, f"\n\n> 🔖 **【分支 `{num}` · L{depth} 引用范围结束 → 详见下方分支 `{num}`】**\n")
+            )
 
     for s, e, num, depth, _cid in inline_spans:
-        insertions.append((s, 20, "「"))
-        insertions.append((e, 30, f"」`[↳ 分支 {num} · L{depth}]`"))
+        if lang == "en":
+            insertions.append((s, 20, "「"))
+            insertions.append((e, 30, f"」`[↳ Branch {num} · L{depth}]`"))
+        else:
+            insertions.append((s, 20, "「"))
+            insertions.append((e, 30, f"」`[↳ 分支 {num} · L{depth}]`"))
 
     # Apply insertions from right to left so earlier character offsets remain valid
     insertions.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -317,27 +338,40 @@ def _annotate_parent_message(
     for offset, _order, ins_text in insertions:
         annotated = annotated[:offset] + ins_text + annotated[offset:]
 
-    # Collapse any triple+ blank lines created by adjacent block fences
     annotated = re.sub(r"\n{3,}", "\n\n", annotated).strip()
 
     # Phase 3: Append a structured summary callout of all branches forked from this reply
-    ref_lines = ["", "> 📌 **本条回复引出的下层分支**："]
-    for num, child in child_entries:
-        depth = child.get("depth", 1)
-        title = (child.get("title") or "扩展追问").replace("\n", " ").strip()
-        raw_clean = clean_quotes.get(child["id"]) or (child.get("quote_text") or "")
-        quote_one_line = " ".join(raw_clean.replace("\n", " ").split())
-        quote_preview = (quote_one_line[:52] + "…") if len(quote_one_line) > 52 else quote_one_line
-        if quote_preview:
-            ref_lines.append(f"> - **分支 `{num}` [L{depth}]**：引用「`{quote_preview}`」 → **{title}**")
-        else:
-            ref_lines.append(f"> - **分支 `{num}` [L{depth}]**：**{title}**")
+    if lang == "en":
+        ref_lines = ["", "> 📌 **Branches spawned from this reply**:"]
+        for num, child in child_entries:
+            depth = child.get("depth", 1)
+            title = (child.get("title") or "Follow-up").replace("\n", " ").strip()
+            raw_clean = clean_quotes.get(child["id"]) or (child.get("quote_text") or "")
+            quote_one_line = " ".join(raw_clean.replace("\n", " ").split())
+            quote_preview = (quote_one_line[:52] + "…") if len(quote_one_line) > 52 else quote_one_line
+            if quote_preview:
+                ref_lines.append(f"> - **Branch `{num}` [L{depth}]**: quoted `{quote_preview}` → **{title}**")
+            else:
+                ref_lines.append(f"> - **Branch `{num}` [L{depth}]**: **{title}**")
+    else:
+        ref_lines = ["", "> 📌 **本条回复引出的下层分支**："]
+        for num, child in child_entries:
+            depth = child.get("depth", 1)
+            title = (child.get("title") or "扩展追问").replace("\n", " ").strip()
+            raw_clean = clean_quotes.get(child["id"]) or (child.get("quote_text") or "")
+            quote_one_line = " ".join(raw_clean.replace("\n", " ").split())
+            quote_preview = (quote_one_line[:52] + "…") if len(quote_one_line) > 52 else quote_one_line
+            if quote_preview:
+                ref_lines.append(f"> - **分支 `{num}` [L{depth}]**：引用「`{quote_preview}`」 → **{title}**")
+            else:
+                ref_lines.append(f"> - **分支 `{num}` [L{depth}]**：**{title}**")
 
     return annotated + "\n" + "\n".join(ref_lines), clean_quotes
 
 
-def export_document_markdown(doc: dict[str, Any]) -> str:
+def export_document_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
     """Render a document and its full multi-layer question tree into clean, cross-referenced Markdown."""
+    is_en = lang == "en"
     nodes: list[dict[str, Any]] = doc.get("nodes", [])
     by_parent: dict[str | None, list[dict[str, Any]]] = {}
     root_node: dict[str, Any] | None = None
@@ -347,7 +381,6 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
         if n.get("parent_id") is None:
             root_node = n
 
-    # Pre-assign deterministic hierarchical numbers (1, 1.1, 1.2, 2, ...) to every branch node
     node_num: dict[str, str] = {}
     if root_node:
         def assign_nums(parent_id: str, prefix: str) -> None:
@@ -358,7 +391,6 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
 
         assign_nums(root_node["id"], "")
 
-    # Pre-compute turn index for every assistant message so child branches know exact parent turn!
     msg_turn_label: dict[str, str] = {}
     for n in nodes:
         turn = 0
@@ -366,16 +398,16 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
             if m["role"] == "user":
                 turn += 1
             else:
-                msg_turn_label[m["id"]] = f"第 {max(1, turn)} 轮回复"
+                msg_turn_label[m["id"]] = (
+                    f"Turn {max(1, turn)} Reply" if is_en else f"第 {max(1, turn)} 轮回复"
+                )
 
-    # Map parent_message_id -> list of (branch_num, child_node)
     branches_by_parent_msg: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for n in nodes:
         pmid = n.get("parent_message_id")
         if pmid and n["id"] in node_num:
             branches_by_parent_msg.setdefault(pmid, []).append((node_num[n["id"]], n))
 
-    # Store clean Markdown quote excerpts extracted during parent annotation (avoids garbled KaTeX!)
     clean_quote_by_node: dict[str, str] = {}
 
     branch_nodes = [n for n in nodes if n.get("depth", 0) > 0]
@@ -383,28 +415,42 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
     exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     lines: list[str] = []
-    lines.append(f"# {doc.get('title', '未命名论文')}")
+    default_title = "Untitled Paper" if is_en else "未命名论文"
+    lines.append(f"# {doc.get('title', default_title)}")
     lines.append("")
-    source_desc = doc.get("source_url") or (
-        f"本地 PDF（共 {doc.get('page_count', 0)} 页）" if doc.get("source_type") == "pdf" else "网页文章"
-    )
-    lines.append(f"- **来源**：{source_desc}")
-    lines.append(f"- **导出时间**：{exported_at}")
-    lines.append(f"- **扩展分支数**：{len(branch_nodes)} 个（最大递归深度：L{max_depth}）")
+    if is_en:
+        source_desc = doc.get("source_url") or (
+            f"Local PDF ({doc.get('page_count', 0)} pages)" if doc.get("source_type") == "pdf" else "Web Article"
+        )
+        lines.append(f"- **Source**: {source_desc}")
+        lines.append(f"- **Exported**: {exported_at}")
+        lines.append(f"- **Branches**: {len(branch_nodes)} (Max depth: L{max_depth})")
+    else:
+        source_desc = doc.get("source_url") or (
+            f"本地 PDF（共 {doc.get('page_count', 0)} 页）" if doc.get("source_type") == "pdf" else "网页文章"
+        )
+        lines.append(f"- **来源**：{source_desc}")
+        lines.append(f"- **导出时间**：{exported_at}")
+        lines.append(f"- **扩展分支数**：{len(branch_nodes)} 个（最大递归深度：L{max_depth}）")
     lines.append("")
 
     # 1. Tree overview
-    lines.append("## 探索路径总览（提问树）")
+    lines.append("## Exploration Overview (Question Tree)" if is_en else "## 探索路径总览（提问树）")
     lines.append("")
     if root_node:
-        lines.append(f"- **主对话**（{len(root_node.get('messages', []))} 条消息）")
+        msg_cnt = len(root_node.get("messages", []))
+        lines.append(
+            f"- **Root Conversation** ({msg_cnt} messages)"
+            if is_en
+            else f"- **主对话**（{msg_cnt} 条消息）"
+        )
 
         def render_toc(parent_id: str, indent: int) -> None:
             for child in by_parent.get(parent_id, []):
                 num = node_num.get(child["id"], "")
-                badge = _format_source_badge(child)
+                badge = _format_source_badge(child, lang=lang)
                 depth = child.get("depth", 1)
-                title = child.get("title", "扩展追问").replace("\n", " ").strip()
+                title = child.get("title", "Follow-up" if is_en else "扩展追问").replace("\n", " ").strip()
                 pad = "  " * indent
                 lines.append(f"{pad}- `{num}` **[L{depth} · {badge}]** {title}")
                 render_toc(child["id"], indent + 1)
@@ -415,28 +461,36 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
     lines.append("")
 
     # 2. Root conversation
-    lines.append("## 主对话（原始解读与主线追问）")
+    lines.append("## Root Conversation (Main Reading & Follow-ups)" if is_en else "## 主对话（原始解读与主线追问）")
     lines.append("")
     if root_node:
         root_msgs = root_node.get("messages", [])
         if not root_msgs:
-            lines.append("_暂无对话记录_")
+            lines.append("_No messages yet_" if is_en else "_暂无对话记录_")
             lines.append("")
         else:
             turn = 0
             for m in root_msgs:
                 if m["role"] == "user":
                     turn += 1
-                    label = "默认阅读提示词 / 初始提问" if turn == 1 else f"主线追问 {turn - 1}"
-                    lines.append(f"**【{label}】**")
+                    if is_en:
+                        label = "Initial Reading Prompt" if turn == 1 else f"Main Follow-up {turn - 1}"
+                        lines.append(f"**[{label}]**")
+                    else:
+                        label = "默认阅读提示词 / 初始提问" if turn == 1 else f"主线追问 {turn - 1}"
+                        lines.append(f"**【{label}】**")
                     lines.append("")
                     lines.append(m["content"].strip())
                     lines.append("")
                 else:
-                    lines.append(f"**【Gemini 回复（主对话 · 第 {max(1, turn)} 轮）】**")
+                    lines.append(
+                        f"**[Gemini Reply (Root · Turn {max(1, turn)})]**"
+                        if is_en
+                        else f"**【Gemini 回复（主对话 · 第 {max(1, turn)} 轮）】**"
+                    )
                     lines.append("")
                     child_entries = branches_by_parent_msg.get(m["id"], [])
-                    annotated, extracted_quotes = _annotate_parent_message(m["content"], child_entries)
+                    annotated, extracted_quotes = _annotate_parent_message(m["content"], child_entries, lang=lang)
                     clean_quote_by_node.update(extracted_quotes)
                     lines.append(annotated)
                     lines.append("")
@@ -445,7 +499,7 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
 
     # 3. Recursive branches (DFS)
     if root_node and by_parent.get(root_node["id"]):
-        lines.append("## 分层扩展追问记录")
+        lines.append("## Layered Expansion Threads" if is_en else "## 分层扩展追问记录")
         lines.append("")
 
         def render_branch(parent_id: str) -> None:
@@ -454,8 +508,8 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
                 depth = child.get("depth", 1)
                 heading_level = min(depth + 2, 6)
                 hashes = "#" * heading_level
-                badge = _format_source_badge(child)
-                title = child.get("title", "扩展追问").replace("\n", " ").strip()
+                badge = _format_source_badge(child, lang=lang)
+                title = child.get("title", "Follow-up" if is_en else "扩展追问").replace("\n", " ").strip()
 
                 lines.append(f"{hashes} {num} [L{depth}] {title}")
                 lines.append("")
@@ -463,35 +517,55 @@ def export_document_markdown(doc: dict[str, Any]) -> str:
                 quote = clean_quote_by_node.get(child["id"]) or (child.get("quote_text") or "").strip()
                 if quote:
                     parent_num = node_num.get(parent_id)
-                    parent_ref = f"分支 {parent_num}" if parent_num else "主对话"
                     turn_str = msg_turn_label.get(child.get("parent_message_id") or "", "")
-                    loc_str = f"{parent_ref} · {turn_str}" if turn_str else parent_ref
-                    origin_label = (
-                        badge
-                        if child.get("source_kind") == "pdf"
-                        else f"对应上层 `{loc_str}` 中 `分支 {num}` 标记处"
-                    )
-                    lines.append(f"> **标注来源**（{origin_label}）：")
+                    if is_en:
+                        parent_ref = f"Branch {parent_num}" if parent_num else "Root"
+                        loc_str = f"{parent_ref} · {turn_str}" if turn_str else parent_ref
+                        origin_label = (
+                            badge
+                            if child.get("source_kind") == "pdf"
+                            else f"Quoted from `{loc_str}` at `Branch {num}`"
+                        )
+                        lines.append(f"> **Source Quote** ({origin_label}):")
+                    else:
+                        parent_ref = f"分支 {parent_num}" if parent_num else "主对话"
+                        loc_str = f"{parent_ref} · {turn_str}" if turn_str else parent_ref
+                        origin_label = (
+                            badge
+                            if child.get("source_kind") == "pdf"
+                            else f"对应上层 `{loc_str}` 中 `分支 {num}` 标记处"
+                        )
+                        lines.append(f"> **标注来源**（{origin_label}）：")
                     lines.append(">")
                     lines.append(_quote_block(quote))
                     lines.append("")
 
                 msgs = child.get("messages", [])
                 if not msgs:
-                    lines.append("_该分支尚无问答记录_")
+                    lines.append("_No Q&A recorded in this branch yet_" if is_en else "_该分支尚无问答记录_")
                     lines.append("")
                 else:
                     q_idx = 0
                     for m in msgs:
                         if m["role"] == "user":
                             q_idx += 1
-                            lines.append(f"**追问 {q_idx}**：{m['content'].strip()}")
+                            lines.append(
+                                f"**Follow-up {q_idx}**: {m['content'].strip()}"
+                                if is_en
+                                else f"**追问 {q_idx}**：{m['content'].strip()}"
+                            )
                             lines.append("")
                         else:
-                            lines.append(f"**Gemini 回答（分支 `{num}` · 第 {max(1, q_idx)} 轮）**：")
+                            lines.append(
+                                f"**Gemini Reply (Branch `{num}` · Turn {max(1, q_idx)})**:"
+                                if is_en
+                                else f"**Gemini 回答（分支 `{num}` · 第 {max(1, q_idx)} 轮）**："
+                            )
                             lines.append("")
                             child_entries = branches_by_parent_msg.get(m["id"], [])
-                            annotated, extracted_quotes = _annotate_parent_message(m["content"], child_entries)
+                            annotated, extracted_quotes = _annotate_parent_message(
+                                m["content"], child_entries, lang=lang
+                            )
                             clean_quote_by_node.update(extracted_quotes)
                             lines.append(annotated)
                             lines.append("")

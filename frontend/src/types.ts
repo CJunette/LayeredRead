@@ -78,6 +78,8 @@ export interface AuthStatus {
 export interface AppSettings {
   default_prompt: string;
   gemini_model: string;
+  default_prompt_zh?: string;
+  default_prompt_en?: string;
 }
 
 export interface PendingBranchSelection {

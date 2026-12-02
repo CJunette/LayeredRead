@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Eye, EyeOff, GitBranch, Trash2 } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { TreeNode } from '../types';
 
 interface QuestionTreeProps {
@@ -28,6 +29,7 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
   onFocusNode,
   onDeleteNode,
 }) => {
+  const { t } = useI18n();
   const [panelCollapsed, setPanelCollapsed] = useState(false);
 
   const branchCount = useMemo(() => allNodes.filter((n) => n.depth > 0).length, [allNodes]);
@@ -53,7 +55,7 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
         node.source_kind === 'pdf'
           ? `PDF P.${node.quote_meta?.page || '?'}`
           : node.depth === 1
-          ? '主对话'
+          ? t.srcRoot
           : `L${node.depth - 1}`;
 
       return (
@@ -70,7 +72,7 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
                 }
                 onFocusNode(node.id);
               }}
-              title={`${node.title}${node.quote_text ? `\n标注：${node.quote_text}` : ''}`}
+              title={`${node.title}${node.quote_text ? `\n“${node.quote_text}”` : ''}`}
             >
               <span className={`depth-badge ${depthBadgeClass(node.depth)}`}>L{node.depth}</span>
               <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>{srcTag}</span>
@@ -84,17 +86,17 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
                 e.stopPropagation();
                 onToggleNodeOpen(node.id, !node.is_open);
               }}
-              title={node.is_open ? '关闭此扩展窗口' : '打开此扩展窗口'}
+              title={node.is_open ? t.toggleHideTip : t.toggleShowTip}
             >
               {node.is_open ? <Eye size={11} /> : <EyeOff size={11} />}
-              {node.is_open ? '已开' : '已关'}
+              {node.is_open ? t.nodeOpen : t.nodeHidden}
             </button>
 
             <button
               type="button"
               className="btn btn-icon btn-danger-ghost"
               style={{ width: 22, height: 22 }}
-              title={hasChildren ? '删除此节点及其所有子层级' : '删除此扩展节点'}
+              title={hasChildren ? t.deleteWithChildrenTip : t.deleteNodeTip}
               onClick={(e) => {
                 e.stopPropagation();
                 onDeleteNode(node.id);
@@ -115,9 +117,9 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
         <div className="pane-title">
           {panelCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
           <GitBranch size={14} style={{ color: 'var(--accent)' }} />
-          <span>提问树</span>
+          <span>{t.treeTitle}</span>
           <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-muted)' }}>
-            ({openCount}/{branchCount} 已打开)
+            ({t.treeCount(openCount, branchCount)})
           </span>
         </div>
 
@@ -128,14 +130,14 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
               style={{ height: 24, fontSize: 11.5 }}
               onClick={() => onToggleAll(true)}
             >
-              全开
+              {t.openAll}
             </button>
             <button
               className="btn btn-ghost"
               style={{ height: 24, fontSize: 11.5 }}
               onClick={() => onToggleAll(false)}
             >
-              全关
+              {t.closeAll}
             </button>
           </div>
         )}
@@ -145,7 +147,7 @@ export const QuestionTree: React.FC<QuestionTreeProps> = ({
         <div className="tree-body">
           {branchCount === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 6px', lineHeight: 1.6 }}>
-              还没有扩展分支。在左侧 PDF 或中间主对话的 AI 回复中<b>划选任意文字</b>，即可开启逐层级扩展窗口。
+              {t.treeEmpty}
             </div>
           ) : (
             renderSubtree(rootNode.id, 0)

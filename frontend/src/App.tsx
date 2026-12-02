@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, MessageSquareText, Plus } from 'lucide-react';
 import { api, streamEditNodeMessage, streamNodeChat } from './api';
+import { useI18n } from './i18n';
 import type {
   AppSettings,
   AuthStatus,
@@ -19,6 +20,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 
 export default function App() {
+  const { lang, t } = useI18n();
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [currentDoc, setCurrentDoc] = useState<DocumentFull | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -303,7 +305,7 @@ export default function App() {
 
   const handleDeleteDocument = useCallback(
     async (docId: string) => {
-      if (!window.confirm('确定删除这篇论文及其所有分层问答记录吗？')) return;
+      if (!window.confirm(t.confirmDeleteDoc)) return;
       await api.deleteDocument(docId);
       const list = await refreshDocumentsList();
       if (list.length > 0) {
@@ -312,7 +314,7 @@ export default function App() {
         setCurrentDoc(null);
       }
     },
-    [loadDocument, refreshDocumentsList]
+    [loadDocument, refreshDocumentsList, t.confirmDeleteDoc]
   );
 
   const handleToggleNodeOpen = useCallback(async (nodeId: string, nextOpen: boolean) => {
@@ -351,9 +353,7 @@ export default function App() {
     async (nodeId: string) => {
       if (!currentDoc) return;
       const hasChildren = currentDoc.nodes.some((n) => n.parent_id === nodeId);
-      const msg = hasChildren
-        ? '删除该节点将同时删除其下方的所有子层级扩展窗口，确定删除？'
-        : '确定删除这个扩展追问节点吗？';
+      const msg = hasChildren ? t.confirmDeleteNodeWithChildren : t.confirmDeleteNode;
       if (!window.confirm(msg)) return;
 
       await api.deleteNode(nodeId);
@@ -441,19 +441,19 @@ export default function App() {
               <BookOpen size={26} />
             </div>
             <h2 style={{ margin: '4px 0', fontSize: 19, color: 'var(--text-main)' }}>
-              开始你的多层级论文精读
+              {t.welcomeTitle}
             </h2>
             <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7 }}>
-              导入论文 PDF 或 arXiv / 网页链接，使用你本机登录的 Gemini Pro 账号自动解读；读到没理解的地方随时划词开启逐层级扩展窗口，并一键导出结构化 Markdown 笔记。
+              {t.welcomeDesc}
             </p>
             <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
               <button className="btn btn-primary" style={{ height: 38, padding: '0 16px' }} onClick={() => setShowNewModal(true)}>
                 <Plus size={15} />
-                导入第一篇论文 / 网址
+                {t.importFirstBtn}
               </button>
               {!authStatus?.authenticated && (
                 <button className="btn" style={{ height: 38 }} onClick={() => setShowSettingsModal(true)}>
-                  配置 Gemini 账号登录
+                  {t.setupAuthBtn}
                 </button>
               )}
             </div>
@@ -495,10 +495,10 @@ export default function App() {
             <div className="pane-header">
               <div className="pane-title">
                 <MessageSquareText size={15} style={{ color: 'var(--accent)' }} />
-                <span>原始主对话（常驻）</span>
+                <span>{t.rootChatHeader}</span>
               </div>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                划选 AI 回复可开扩展窗口
+                {t.rootChatHint}
               </span>
             </div>
 
@@ -508,9 +508,16 @@ export default function App() {
                 allNodes={currentDoc.nodes}
                 streamingText={streamingByNode[rootNode.id] ?? null}
                 errorText={errorByNode[rootNode.id] ?? null}
-                placeholder="在主线中继续提问... (⌘+Enter / Ctrl+Enter 发送，Enter 换行)"
-                emptyActionLabel="用默认提示词开始首轮精读"
-                onEmptyAction={() => handleSendMessage(rootNode.id, settings.default_prompt)}
+                placeholder={t.rootChatPlaceholder}
+                emptyActionLabel={t.rootEmptyAction}
+                onEmptyAction={() =>
+                  handleSendMessage(
+                    rootNode.id,
+                    lang === 'en' && settings.default_prompt_en
+                      ? settings.default_prompt_en
+                      : settings.default_prompt
+                  )
+                }
                 onSendMessage={handleSendMessage}
                 onEditMessage={handleEditMessage}
                 onStopStream={handleStopStream}
@@ -562,7 +569,11 @@ export default function App() {
 
       {showNewModal && (
         <NewDocumentModal
-          defaultPrompt={settings.default_prompt}
+          defaultPrompt={
+            lang === 'en' && settings.default_prompt_en && settings.default_prompt === settings.default_prompt_zh
+              ? settings.default_prompt_en
+              : settings.default_prompt
+          }
           onClose={() => setShowNewModal(false)}
           onCreated={handleDocumentCreated}
         />

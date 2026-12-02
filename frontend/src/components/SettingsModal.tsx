@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, RefreshCw, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { AppSettings, AuthStatus } from '../types';
 
 interface SettingsModalProps {
@@ -18,6 +19,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaved,
   onRefreshAuth,
 }) => {
+  const { t } = useI18n();
   const [defaultPrompt, setDefaultPrompt] = useState(settings.default_prompt);
   const [geminiModel, setGeminiModel] = useState(settings.gemini_model);
   const [saving, setSaving] = useState(false);
@@ -35,10 +37,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         default_prompt: defaultPrompt,
         gemini_model: geminiModel,
       });
-      onSaved(updated);
+      onSaved({ ...settings, ...updated });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
+      setError(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSaving(false);
     }
@@ -64,7 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>默认阅读提示词与账号授权设置</span>
+          <span>{t.settingsTitle}</span>
           <button className="btn btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
           </button>
@@ -82,25 +84,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
               <strong style={{ fontSize: 13 }}>
-                {authStatus?.authenticated
-                  ? '✅ Antigravity / Gemini Pro 账号已授权就绪'
-                  : '⚠️ 尚未检测到 Antigravity / Google 账号登录态'}
+                {authStatus?.authenticated ? t.authConnectedTitle : t.authDisconnectedTitle}
               </strong>
               <button className="btn" style={{ height: 26, fontSize: 12 }} onClick={handleCheckAuth} disabled={checkingAuth}>
                 <RefreshCw size={12} />
-                重新检测
+                {t.recheckBtn}
               </button>
             </div>
 
             {authStatus?.authenticated ? (
               <div style={{ fontSize: 12.5, color: '#166534' }}>
-                授权引擎：官方 Antigravity CLI（`agy`）· 共享本机系统钥匙串 Google 账号登录（无需 API Key），已检测到 {models.length} 个可用模型。
+                {t.authConnectedDesc(models.length)}
               </div>
             ) : (
               <div style={{ fontSize: 12.5, color: '#92400e', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <span>
-                  请在终端运行下方命令启动 Antigravity CLI 并完成 Google 登录，随后点击“重新检测”：
-                </span>
+                <span>{t.authDisconnectedDesc}</span>
                 <div className="code-box">
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {authStatus?.login_command || 'bash scripts/login_gemini.sh'}
@@ -112,7 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={handleCopyCmd}
                   >
                     {copied ? <Check size={12} /> : <Copy size={12} />}
-                    {copied ? '已复制' : '复制'}
+                    {copied ? t.copiedShort : t.copyShort}
                   </button>
                 </div>
               </div>
@@ -120,14 +118,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div>
-            <label className="field-label">推理模型选择</label>
+            <label className="field-label">{t.modelLabel}</label>
             {models.length > 0 ? (
               <select
                 className="text-input"
                 value={geminiModel}
                 onChange={(e) => setGeminiModel(e.target.value)}
               >
-                <option value="">账号默认模型（自动选择）</option>
+                <option value="">{t.modelAuto}</option>
                 {models.map((m) => (
                   <option key={m.slug} value={m.slug}>
                     {m.label} ({m.slug})
@@ -137,7 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ) : (
               <input
                 className="text-input"
-                placeholder="留空则使用账号默认模型（例如 gemini-4-neon-high 或 gemini-3.8-flash-high）"
+                placeholder={t.modelInputPlaceholder}
                 value={geminiModel}
                 onChange={(e) => setGeminiModel(e.target.value)}
               />
@@ -145,7 +143,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div>
-            <label className="field-label">全局默认阅读提示词</label>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <label className="field-label" style={{ marginBottom: 0 }}>
+                {t.globalPromptLabel}
+              </label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {settings.default_prompt_en && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: 22, fontSize: 11 }}
+                    onClick={() => setDefaultPrompt(settings.default_prompt_en!)}
+                  >
+                    {t.useEnDefaultPrompt}
+                  </button>
+                )}
+                {settings.default_prompt_zh && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: 22, fontSize: 11 }}
+                    onClick={() => setDefaultPrompt(settings.default_prompt_zh!)}
+                  >
+                    {t.useZhDefaultPrompt}
+                  </button>
+                )}
+              </div>
+            </div>
             <textarea
               className="text-area"
               rows={9}
@@ -159,10 +183,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="modal-footer">
           <button className="btn" onClick={onClose} disabled={saving}>
-            取消
+            {t.cancelBtn}
           </button>
           <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-            {saving ? '保存中...' : '保存设置'}
+            {saving ? t.savingBtn : t.saveSettingsBtn}
           </button>
         </div>
       </div>

@@ -1,76 +1,144 @@
-# LayeredRead · 多层级论文精读系统
+<div align="center">
 
-基于本机已登录的 **Google / Gemini Pro（Antigravity CLI `agy`）账号**驱动的树状多层级论文精读工作台，无需额外购买 API Key。
+# LayeredRead
 
-## 核心特性
+**A Multi-Layer, Branching Paper Reading Workbench Powered by Your Existing Google / Gemini Pro Account**
 
-- **多源文档导入**：
-  - 上传本地 **PDF**（左侧 PDF.js 原版渲染，支持缩放、划词高亮标注与页码回跳）或 `.html` / `.htm` / `.md` / `.txt`；
-  - 输入任意 **网页 / arXiv 链接**（arXiv `abs` 自动优先拉取原版 PDF；公开 HTML 网页在左侧直接渲染原版图文排版，并支持「原网页 / 提取正文」切换；遇到前端 JS 动态渲染页面自动调用本机 Chrome 无头模式渲染补全）；
-  - 支持直接**粘贴正文 / HTML**，轻松应对需登录或强反爬页面。
-- **三栏常驻 + 横向逐层延伸工作台**：
-  - **左栏（常驻）**：论文 PDF 原版渲染或原网页图文展示；
-  - **中栏（常驻）**：原始主对话（按可自定义的默认提示词自动生成精读报告，支持主线多轮对话）；
-  - **右栏（提问树 + 横向层级泳道 `L1 → L2 → L3 → ...`）**：
-    - 顶部**提问树**统一管理所有分支节点（独立开关显示/隐藏、删除）；
-    - 划选文字松开后在选区上方出现轻量 **「↳ 展开追问」** 按钮，点击后创建下一层扩展窗口；
-    - 扩展窗口按层级向右无限延伸排布，每层列宽可独立拖拽调节（双击恢复默认），相邻层级父子窗口之间以动态 **SVG 贝塞尔连线**展示逻辑联系；
-    - 点击每个扩展窗口顶栏即可一键**折叠/展开**（折叠后仅保留 `主对话 › ...` 路径条），右上角提供「隐藏」按钮。
-- **高效精读交互**：
-  - **祖先链路精准裁剪**：每层扩展追问仅携带父层中对应分叉锚点及之前的对话、当前分支历史与论文原文，自动剔除旁支与分叉后的无关内容；
-  - **原地编辑并重新生成**：主对话与所有扩展窗口中的已发送提问均可随时编辑并流式重生成；
-  - **流式阅读防跳动**：生成过程中向上滚动或点击消息区立即锁定视角，右下角提供一键回到底部按钮；
-  - **`⌘+Enter` / `Ctrl+Enter` 发送**，`Enter` 换行，顶部栏支持一键切换可用模型。
-- **结构化 Markdown 导出与预览**：
-  - 点击「导出 Markdown」弹出预览窗（支持源码 / 渲染视图切换），提供**一键复制完整 MD** 与下载 `.md` 文件；
-  - 导出文档包含纯粹的提问树大纲、上层被引用处的精准内联/区间标记、父层轮次索引及干净的 LaTeX 公式。
+[English](#english) · [中文说明](#中文说明)
 
-## 快速开始
+<img src="preview.jpg" alt="LayeredRead Workspace Preview" width="100%" />
 
-### 前置依赖
+</div>
 
-- macOS / Linux，已安装 [`uv`](https://docs.astral.sh/uv/)（Python 包管理器）
-- 已安装官方 [Antigravity CLI (`agy`)](https://antigravity.google) 并完成 Google / Gemini Pro 账号登录：
+---
+
+<a id="english"></a>
+
+## Why LayeredRead?
+
+Reading research papers with a linear AI chat breaks down the moment you hit an unfamiliar concept: asking five side-questions pollutes the main thread, buries the original paper summary, and leaves you with a messy chat log.
+
+**LayeredRead** turns paper reading into a **spatial, multi-layer reasoning tree**:
+- **Paper (Left, Pinned)** + **Root Conversation (Middle, Pinned)** stay visible side by side at all times.
+- Whenever you get stuck on a concept, highlight any text in the paper or AI reply, click **`↳ Follow-up Branch`**, and spawn a focused **Layer 1 (`L1`)** thread to the right.
+- Still confused inside `L1`? Highlight inside `L1` to spawn **`L2`** further right, then **`L3`**, **`L4`**, expanding infinitely rightward with live connector lines linking parent and child threads.
+- When you finish reading, export the entire exploration tree into a clean, cross-referenced **Markdown (`.md`)** note—with parent-side inline quote markers and a pure outline mirroring your exact `L0 → L1 → L2 → L3` thinking path.
+
+## Key Features
+
+- **Zero Extra API Billing**: Powered by your local **Google / Gemini Pro** sign-in via the official [Antigravity CLI (`agy`)](https://antigravity.google) system keychain—no separate API key required. Quick-switch models directly from the top bar (with automatic fallback if a model slug is retired).
+- **Multi-Source Document Ingestion**:
+  - **Local PDFs**: Native PDF.js rendering with zoom, text selection, persistent amber highlight boxes, and jump-to-page navigation.
+  - **Webpages & arXiv URLs**: Renders the original webpage directly in the left pane (with a 1-click **Original Page / Extracted Text** toggle); `arxiv.org/abs/...` automatically fetches the native PDF; client-side JS/SPA pages automatically fall back to local headless Chrome rendering so dynamic articles load with full text and images.
+  - **Upload `.html` / `.md` / `.txt` or Paste Raw Text**: Zero-friction fallback for login-walled or anti-bot pages.
+- **Horizontal Multi-Layer Workspace (`L1 → L2 → L3 → ...`)**:
+  - **Two-Step Selection UX**: Selecting text displays a subtle floating **`↳ Follow-up Branch`** pill above the selection (never hijacking focus or breaking copy/re-selection).
+  - **Question Tree Management**: Toggle any branch open or hidden, or delete branches cleanly from the top Question Tree panel.
+  - **Resizable & Collapsible Windows**: Drag the right edge of any layer column to resize (double-click to reset); click any card header bar to collapse/expand down to its breadcrumb path (`Root › ...`); live **SVG Bézier connector lines** visualize parent–child lineage across layers.
+- **Focused Context & Reading Ergonomics**:
+  - **Precision Ancestor Pruning**: Every branch receives only the current thread, the parent chain strictly up to and including its fork-anchor message (excluding unrelated post-fork chatter and sibling branches), and the paper text.
+  - **Inline Edit & Regenerate**: Edit any sent message in root or branch windows and stream a fresh reply.
+  - **Non-Jumping Streaming Scroll**: Scrolling up or clicking the chat area during streaming immediately locks your reading position, with a floating **Back to bottom** pill.
+  - **Bilingual UI & Export (`EN` / `中文`)**: One-click language toggle in the top bar, including built-in English & Chinese default critical-reading prompts and bilingual Markdown exports.
+  - **`⌘+Enter` / `Ctrl+Enter`** to send (`Enter` inserts a newline).
+- **Structured Markdown Preview, Copy & Export**:
+  - Opens a preview modal (**Markdown Source** & **Rendered Preview** tabs) with **One-Click Copy Full MD** and **Download `.md`**.
+  - Marks exact quoted spans directly inside parent replies (`「...」[↳ Branch X · LY]` or multi-line/table start–end fences), preserves clean LaTeX math, cites exact parent turn numbers, and keeps the heading outline strictly aligned to your Question Tree.
+
+## Quick Start
+
+### Prerequisites
+
+- macOS or Linux with [`uv`](https://docs.astral.sh/uv/) installed
+- Official [Antigravity CLI (`agy`)](https://antigravity.google) installed and signed in with your Google / Gemini Pro account:
   ```bash
   curl -fsSL https://antigravity.google/cli/install.sh | bash
   bash scripts/login_gemini.sh
   ```
 
-### 安装与构建
+### Install & Build
 
 ```bash
-# 1. 安装后端 Python 依赖
+# 1. Install Python backend dependencies
 uv sync --directory backend
 
-# 2. 若本机未安装 Node.js，可运行便携版安装脚本（或直接使用本机 npm）
+# 2. If Node.js is not installed locally, install portable Node into .tools/
 python3 scripts/install_node_and_gemini.py
 
-# 3. 安装并构建前端
+# 3. Install & build the React frontend
 bash scripts/install_frontend.sh
 bash scripts/build_frontend.sh
 ```
 
-### 启动服务
+### Run
 
 ```bash
 bash scripts/start.sh
 ```
 
-启动后在浏览器访问：**http://127.0.0.1:8000**
+Open **http://127.0.0.1:8000** in your browser. All papers, annotations, and branching threads are persisted locally in SQLite (`data/reading.db`).
 
-## 目录结构
+## Project Structure
 
 ```text
+├── preview.jpg               # Workspace preview screenshot
 ├── backend/
 │   ├── pyproject.toml
 │   ├── app/
-│   │   ├── main.py           # FastAPI 接口、SSE 流式对话与静态托管
-│   │   ├── config.py         # 路径配置、默认模型与默认精读提示词
-│   │   ├── database.py       # SQLite 持久化（文档、树节点、消息、设置）
-│   │   ├── ingestion.py      # PDF / arXiv / 网页抓取与 Chrome SPA 动态渲染
-│   │   ├── gemini_client.py  # Antigravity CLI (agy) 流式桥接与精准上下文裁剪
-│   │   └── exporter.py       # 双向引用标记的分层 Markdown 导出器
-│   └── tests/test_api.py     # 后端接口与导出验证测试
-├── frontend/                 # React + TypeScript + Vite + PDF.js + KaTeX
-└── scripts/                  # 环境安装、登录向导、前端构建与服务启动脚本
+│   │   ├── main.py           # FastAPI routes, SSE streaming, webpage proxy & static hosting
+│   │   ├── config.py         # Paths, default model, EN/ZH default reading prompts
+│   │   ├── database.py       # SQLite persistence (documents, tree nodes, messages, settings)
+│   │   ├── ingestion.py      # PDF / arXiv / HTML ingestion + headless Chrome SPA fallback
+│   │   ├── gemini_client.py  # Antigravity CLI (agy) streaming bridge & pruned context builder
+│   │   └── exporter.py       # Cross-referenced bilingual hierarchical Markdown exporter
+│   └── tests/test_api.py     # Backend API, context isolation & Markdown export tests
+├── frontend/                 # React + TypeScript + Vite + PDF.js + KaTeX + EN/ZH i18n
+└── scripts/                  # Setup, auth, frontend build & server launch scripts
+```
+
+---
+
+<a id="中文说明"></a>
+
+## 中文说明
+
+**LayeredRead** 是一款基于本机已登录 **Google / Gemini Pro（Antigravity CLI `agy`）账号**驱动的多层级论文精读工作台（无需额外购买 API Key），专门解决读论文时“越读越不懂、想逐层追问又不想打乱主线思路”的痛点。
+
+如上方预览图所示，界面由 **左侧原始论文页（常驻）+ 中间原始主对话（常驻）+ 右侧提问树与横向逐层扩展区（`L1 → L2 → L3 → ...`）** 组成：
+
+### 核心特性
+
+- **零额外 API 成本**：通过官方 `agy` 共享本机系统钥匙串 Google / Gemini Pro 登录态，顶部栏支持一键切换账号下所有可用模型（旧模型下线时自动兜底切换）。
+- **多源论文与网页导入**：
+  - 支持上传本地 **PDF**（左侧 PDF.js 原版渲染、缩放、划词持久化高亮与页码定位）以及 `.html` / `.htm` / `.md` / `.txt`；
+  - 支持输入任意 **网页 / arXiv 链接**：左侧直接渲染原版图文网页（支持一键切换 **原网页 / 提取正文**）；arXiv `abs` 链接自动拉取原版 PDF；遇到前端 JS 动态渲染页面（SPA）自动调用本机 Chrome 无头模式渲染补全；
+  - 支持直接**粘贴正文 / HTML**，轻松应对需登录或强反爬站点。
+- **横向无限延伸的多层级追问工作台**：
+  - **两段式划词交互**：划选文字松开后仅在选区最上方弹出轻量的 **「↳ 展开追问」** 按钮，不抢焦点、不影响调整选区或复制；
+  - **逐层向右展开 + 逻辑连线**：在主对话划词展开在 `L1` 列，在 `L1` 回复中继续划词自动在更右侧展开 `L2`、`L3`…，相邻层级父子窗口之间绘制实时 **SVG 贝塞尔连线**；
+  - **灵活管理视图**：上方 **提问树** 统一管理每个分支的显示/隐藏与删除；每个扩展列右侧边缘可自由拖拽调宽（双击复位）；点击扩展窗口顶栏即可一键折叠/展开（折叠后仅保留 `主对话 › ...` 路径条）。
+- **面向深度阅读的交互打磨**：
+  - **祖先上下文精准裁剪**：每次分支追问只携带当前分支历史、父层中对应分叉锚点及之前的对话以及原论文，剔除旁支与分叉后无关闲聊；
+  - **原地编辑并重新生成**：主对话和所有扩展窗口中已发送的提问均可随时编辑并流式重生成；
+  - **流式防跳动阅读**：生成过程中向上滚动或点击消息区立即锁定视角，右下角提供「回到底部」悬浮按钮；
+  - **中英双语界面与提示词**：顶部栏一键切换 `EN / 中文`，支持 `⌘+Enter` / `Ctrl+Enter` 发送（`Enter` 换行）。
+- **带双向引用标记的 Markdown 导出与预览**：
+  - 点击「导出 Markdown」弹出预览窗（支持切换 **Markdown 源码 / 渲染预览**），提供**一键复制完整 MD** 与下载 `.md` 文件；
+  - 自动在上一层被引用处插入精准内联标记或完整段落/表格起止标注框、标明父层轮次、还原干净 LaTeX 公式，并保持大纲层级 100% 对应你的提问树。
+
+### 快速启动
+
+```bash
+# 1. 安装并登录官方 Antigravity CLI（若已在 Antigravity 客户端登录过则免重复登录）
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+bash scripts/login_gemini.sh
+
+# 2. 安装后端依赖 & 构建前端
+uv sync --directory backend
+python3 scripts/install_node_and_gemini.py   # 若本机无 Node.js
+bash scripts/install_frontend.sh
+bash scripts/build_frontend.sh
+
+# 3. 启动本地服务（访问 http://127.0.0.1:8000）
+bash scripts/start.sh
 ```

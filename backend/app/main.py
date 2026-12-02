@@ -12,7 +12,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import database as db
-from .config import FRONTEND_DIST_DIR, PDF_DIR, WEBPAGE_DIR
+from .config import (
+    DEFAULT_READING_PROMPT,
+    DEFAULT_READING_PROMPT_EN,
+    FRONTEND_DIST_DIR,
+    PDF_DIR,
+    WEBPAGE_DIR,
+)
 from .exporter import export_document_markdown
 from .gemini_client import (
     build_hierarchical_context,
@@ -96,7 +102,11 @@ def get_settings():
     effective = resolve_effective_model(cfg.get("gemini_model", ""))
     if effective and effective != cfg.get("gemini_model", ""):
         cfg = db.update_settings(gemini_model=effective)
-    return cfg
+    return {
+        **cfg,
+        "default_prompt_zh": DEFAULT_READING_PROMPT,
+        "default_prompt_en": DEFAULT_READING_PROMPT_EN,
+    }
 
 
 @app.put("/api/settings")
@@ -228,13 +238,15 @@ def get_document_pdf(doc_id: str):
 
 
 @app.get("/api/documents/{doc_id}/export.md")
-def export_markdown(doc_id: str):
+def export_markdown(doc_id: str, lang: str = "zh"):
     doc = db.get_document_full(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
-    md_text = export_document_markdown(doc)
+    norm_lang = "en" if lang.lower().startswith("en") else "zh"
+    md_text = export_document_markdown(doc, lang=norm_lang)
     safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", doc["title"]).strip()[:80] or "reading-notes"
-    filename = f"{safe_title}-分层阅读笔记.md"
+    suffix = "layered-notes.md" if norm_lang == "en" else "分层阅读笔记.md"
+    filename = f"{safe_title}-{suffix}"
     encoded = quote(filename)
     return Response(
         content=md_text.encode("utf-8"),

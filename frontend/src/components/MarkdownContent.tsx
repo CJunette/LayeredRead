@@ -112,7 +112,7 @@ function wrapSpanInMarks(
     const mark = document.createElement('mark');
     mark.className = 'branch-highlight';
     mark.dataset.branchId = branch.id;
-    mark.title = `点击定位 L${branch.depth} 扩展窗口：${branch.title}`;
+    mark.title = `L${branch.depth}: ${branch.title}`;
     try {
       range.surroundContents(mark);
       wrappedAny = true;
