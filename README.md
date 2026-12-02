@@ -16,13 +16,13 @@
 
 ## Why LayeredRead?
 
-Reading research papers with a linear AI chat breaks down the moment you hit an unfamiliar concept: asking five side-questions pollutes the main thread, buries the original paper summary, and leaves you with a messy chat log.
+> **Ever read an LLM's paper summary, have ten follow-up questions at once, lose track of the earlier ones, and end up buried in an endless chat log where you can't even find the main takeaway anymore?**
 
-**LayeredRead** turns paper reading into a **spatial, multi-layer reasoning tree**:
-- **Paper (Left, Pinned)** + **Root Conversation (Middle, Pinned)** stay visible side by side at all times.
-- Whenever you get stuck on a concept, highlight any text in the paper or AI reply, click **`↳ Follow-up Branch`**, and spawn a focused **Layer 1 (`L1`)** thread to the right.
-- Still confused inside `L1`? Highlight inside `L1` to spawn **`L2`** further right, then **`L3`**, **`L4`**, expanding infinitely rightward with live connector lines linking parent and child threads.
-- When you finish reading, export the entire exploration tree into a clean, cross-referenced **Markdown (`.md`)** note—with parent-side inline quote markers and a pure outline mirroring your exact `L0 → L1 → L2 → L3` thinking path.
+**LayeredRead** gives you a calm, structured space to ask questions one by one—and dig all the way down on any single concept without derailing your main thread:
+
+- **Main context stays pinned**: **Original Paper (Left)** + **Root Conversation (Middle)** remain visible side by side at all times.
+- **Drill all the way down (`L1 → L2 → L3...`)**: Highlight any text in the paper or AI reply, click **`↳ Follow-up Branch`**, and spawn a focused **Layer 1 (`L1`)** thread to the right. Still confused inside `L1`? Highlight inside `L1` to spawn **`L2`** further right, then **`L3`**, **`L4`**, expanding infinitely rightward with live connector lines and pruned ancestor context.
+- **Export your full reasoning tree**: When you finish reading, export the entire exploration tree into a clean, cross-referenced **Markdown (`.md`)** note—with parent-side inline quote markers and a pure outline mirroring your exact `L0 → L1 → L2 → L3` thinking path.
 
 ## Key Features
 
@@ -102,9 +102,11 @@ Open **http://127.0.0.1:8000** in your browser. All papers, annotations, and bra
 
 ## 中文说明
 
-**LayeredRead** 是一款基于本机已登录 **Google / Gemini Pro（Antigravity CLI `agy`）账号**驱动的多层级论文精读工作台（无需额外购买 API Key），专门解决读论文时“越读越不懂、想逐层追问又不想打乱主线思路”的痛点。
+> **看到 LLM 的回复想追问，但问题太多根本问不过来？问了后面的忘了前面的？上下文越拉越长，最后连最核心的内容埋在哪都找不到了？**
 
-如上方预览图所示，界面由 **左侧原始论文页（常驻）+ 中间原始主对话（常驻）+ 右侧提问树与横向逐层扩展区（`L1 → L2 → L3 → ...`）** 组成：
+**LayeredRead** 为你提供一个清爽、不丢主线的“安全提问空间”——你可以逐个询问问题，针对任意一个没懂的点一路**打破砂锅问到底**，同时完全不打断主线思路。
+
+如上方预览图所示，界面由 **左侧原始论文页（常驻）+ 中间原始主对话（常驻）+ 右侧提问树与横向逐层扩展区（`L1 → L2 → L3 → ...`）** 组成，直接复用本机已登录的 **Google / Gemini Pro（Antigravity CLI `agy`）账号**，无需额外购买 API Key：
 
 ### 核心特性
 
