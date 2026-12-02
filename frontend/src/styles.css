@@ -993,6 +993,57 @@ mark.branch-highlight:hover {
   max-height: none;
 }
 
+/* ---------- Maximized Full-Workspace Dialog Mode ---------- */
+
+.btn-active-pill {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: #c7d2fe;
+}
+
+.btn-active-pill:hover:not(:disabled) {
+  background: #e0e7ff;
+  color: var(--accent-hover);
+}
+
+.pane.pane-maximized,
+.expansion-card.maximized {
+  position: fixed;
+  top: 52px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw !important;
+  height: calc(100vh - 52px) !important;
+  max-width: none !important;
+  max-height: none !important;
+  z-index: 65;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  background: var(--bg-surface);
+}
+
+.expansion-card.maximized .expansion-chat-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.pane.pane-maximized .chat-messages,
+.expansion-card.maximized .chat-messages {
+  padding: 18px max(24px, calc((100% - 920px) / 2));
+}
+
+.pane.pane-maximized .chat-input-bar,
+.expansion-card.maximized .chat-input-bar {
+  padding: 12px max(24px, calc((100% - 920px) / 2));
+}
+
+.expansion-card.maximized .quote-banner {
+  margin: 12px max(24px, calc((100% - 920px) / 2)) 0;
+}
+
 /* ---------- Selection Floating Pill & Popover ---------- */
 
 .selection-pill-wrap {

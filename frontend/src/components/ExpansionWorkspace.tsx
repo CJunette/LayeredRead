@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, EyeOff, FileText, Layers } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp, EyeOff, FileText, Layers, Maximize2, Minimize2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { PendingBranchSelection, TreeNode } from '../types';
 import { ChatWindow } from './ChatWindow';
@@ -10,9 +10,11 @@ interface ExpansionWorkspaceProps {
   allNodes: TreeNode[];
   focusedNodeId: string | null;
   focusSeq: number;
+  maximizedNodeId: string | null;
   streamingByNode: Record<string, string | null>;
   errorByNode: Record<string, string | null>;
   onToggleNodeOpen: (nodeId: string, nextOpen: boolean) => void;
+  onToggleMaximize: (nodeId: string) => void;
   onToggleAll: (open: boolean) => void;
   onFocusNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -90,9 +92,11 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   allNodes,
   focusedNodeId,
   focusSeq,
+  maximizedNodeId,
   streamingByNode,
   errorByNode,
   onToggleNodeOpen,
+  onToggleMaximize,
   onToggleAll,
   onFocusNode,
   onDeleteNode,
@@ -455,7 +459,8 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                       {nodes.map((node) => {
                         const path = buildBreadcrumb(node);
                         const isFocused = focusedNodeId === node.id;
-                        const isCollapsed = collapsedIds.has(node.id);
+                        const isMaximized = maximizedNodeId === node.id;
+                        const isCollapsed = !isMaximized && collapsedIds.has(node.id);
                         const pdfPage = node.source_kind === 'pdf' ? node.quote_meta?.page : undefined;
                         const shouldStretch = !isCollapsed && expandedCount === 1;
 
@@ -468,18 +473,19 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                             }}
                             className={`expansion-card ${isFocused ? 'focused' : ''} ${
                               shouldStretch ? 'full-height' : ''
-                            } ${isCollapsed ? 'collapsed' : ''}`}
+                            } ${isCollapsed ? 'collapsed' : ''} ${isMaximized ? 'maximized' : ''}`}
                             onClick={() => {
                               if (!isCollapsed) onFocusNode(node.id);
                             }}
                           >
                             <div
                               className="expansion-card-header"
+                              style={isMaximized ? { cursor: 'default' } : undefined}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                toggleCardCollapsed(node.id);
+                                if (!isMaximized) toggleCardCollapsed(node.id);
                               }}
-                              title={isCollapsed ? t.headerExpandTip : t.headerCollapseTip}
+                              title={isMaximized ? undefined : isCollapsed ? t.headerExpandTip : t.headerCollapseTip}
                             >
                               <div className="breadcrumb">
                                 {path.map((p, idx) => (
@@ -489,7 +495,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                       style={{
                                         fontWeight: idx === path.length - 1 ? 600 : 400,
                                         color: idx === path.length - 1 ? 'var(--text-main)' : 'var(--text-secondary)',
-                                        maxWidth: 130,
+                                        maxWidth: isMaximized ? 260 : 130,
                                         overflow: 'hidden',
                                         textOverflow: 'ellipsis',
                                         whiteSpace: 'nowrap',
@@ -503,19 +509,38 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                               </div>
 
                               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                                <span
-                                  style={{
-                                    width: 22,
-                                    height: 22,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color: 'var(--text-secondary)',
+                                {!isMaximized && (
+                                  <span
+                                    style={{
+                                      width: 22,
+                                      height: 22,
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                    aria-hidden="true"
+                                  >
+                                    {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  className={`btn btn-ghost ${isMaximized ? 'btn-active-pill' : ''}`}
+                                  style={{ height: 22, padding: '0 6px', fontSize: 11, gap: 4 }}
+                                  title={isMaximized ? t.restoreBtnTitle : t.maximizeBtnTitle}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isMaximized && collapsedIds.has(node.id)) {
+                                      toggleCardCollapsed(node.id);
+                                    }
+                                    onToggleMaximize(node.id);
                                   }}
-                                  aria-hidden="true"
                                 >
-                                  {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-                                </span>
+                                  {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                                  {isMaximized ? t.restoreBtn : t.maximizeBtn}
+                                </button>
 
                                 <button
                                   type="button"
@@ -524,6 +549,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                   title={t.hideBtnTitle}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (isMaximized) onToggleMaximize(node.id);
                                     onToggleNodeOpen(node.id, false);
                                   }}
                                 >

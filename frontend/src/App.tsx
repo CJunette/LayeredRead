@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, MessageSquareText, Plus } from 'lucide-react';
+import { BookOpen, Maximize2, MessageSquareText, Minimize2, Plus } from 'lucide-react';
 import { api, streamEditNodeMessage, streamNodeChat } from './api';
 import { useI18n } from './i18n';
 import type {
@@ -33,6 +33,7 @@ export default function App() {
 
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
+  const [maximizedNodeId, setMaximizedNodeId] = useState<string | null>(null);
   const [jumpToPage, setJumpToPage] = useState<{ page: number; seq: number } | null>(null);
 
   // Per-node streaming state & abort controllers
@@ -65,7 +66,27 @@ export default function App() {
     setCurrentDoc(full);
     setPendingSelection(null);
     setFocusedNodeId(null);
+    setMaximizedNodeId(null);
   }, []);
+
+  const handleToggleMaximize = useCallback((nodeId: string) => {
+    setMaximizedNodeId((prev) => (prev === nodeId ? null : nodeId));
+  }, []);
+
+  // Press Esc to restore a maximized conversation window (when no modal/popover is active)
+  useEffect(() => {
+    if (!maximizedNodeId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showNewModal && !showSettingsModal && !showExportModal && !pendingSelection) {
+        const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
+          setMaximizedNodeId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [maximizedNodeId, showNewModal, showSettingsModal, showExportModal, pendingSelection]);
 
   // Initial bootstrap
   useEffect(() => {
@@ -385,6 +406,7 @@ export default function App() {
         if (!doc) return doc;
         return { ...doc, nodes: [...doc.nodes, newNode] };
       });
+      setMaximizedNodeId(null);
       focusNode(newNode.id);
       refreshDocumentsList().catch(() => {});
       handleSendMessage(newNode.id, question);
@@ -399,6 +421,7 @@ export default function App() {
       if (target && !target.is_open) {
         handleToggleNodeOpen(nodeId, true);
       }
+      setMaximizedNodeId((prev) => (prev && prev !== nodeId ? null : prev));
       focusNode(nodeId);
     },
     [currentDoc, focusNode, handleToggleNodeOpen]
@@ -489,7 +512,7 @@ export default function App() {
 
           {/* Middle Column: Persistent Root Conversation */}
           <section
-            className="pane"
+            className={`pane ${maximizedNodeId === rootNode.id ? 'pane-maximized' : ''}`}
             style={{ width: `${colWidths[1]}%`, minWidth: 260 }}
           >
             <div className="pane-header">
@@ -497,9 +520,21 @@ export default function App() {
                 <MessageSquareText size={15} style={{ color: 'var(--accent)' }} />
                 <span>{t.rootChatHeader}</span>
               </div>
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                {t.rootChatHint}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {t.rootChatHint}
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-ghost ${maximizedNodeId === rootNode.id ? 'btn-active-pill' : ''}`}
+                  style={{ height: 24, padding: '0 7px', fontSize: 11.5, gap: 4 }}
+                  title={maximizedNodeId === rootNode.id ? t.restoreBtnTitle : t.maximizeBtnTitle}
+                  onClick={() => handleToggleMaximize(rootNode.id)}
+                >
+                  {maximizedNodeId === rootNode.id ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                  {maximizedNodeId === rootNode.id ? t.restoreBtn : t.maximizeBtn}
+                </button>
+              </div>
             </div>
 
             <div style={{ flex: 1, minHeight: 0 }}>
@@ -543,9 +578,11 @@ export default function App() {
               allNodes={currentDoc.nodes}
               focusedNodeId={focusedNodeId}
               focusSeq={focusSeq}
+              maximizedNodeId={maximizedNodeId}
               streamingByNode={streamingByNode}
               errorByNode={errorByNode}
               onToggleNodeOpen={handleToggleNodeOpen}
+              onToggleMaximize={handleToggleMaximize}
               onToggleAll={handleToggleAllBranches}
               onFocusNode={focusNode}
               onDeleteNode={handleDeleteNode}
