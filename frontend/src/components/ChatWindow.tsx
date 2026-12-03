@@ -60,6 +60,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const stickToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
+  const editComposingRef = useRef(false);
+  const editCompEndRef = useRef(0);
   const isStreaming = streamingText !== null;
 
   // Group note citations belonging to messages in this node
@@ -316,11 +318,32 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       value={editingText}
                       autoFocus
                       onChange={(e) => setEditingText(e.target.value)}
+                      onCompositionStart={() => {
+                        editComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        editComposingRef.current = false;
+                        editCompEndRef.current = Date.now();
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') {
+                          if (
+                            e.nativeEvent.isComposing ||
+                            e.keyCode === 229 ||
+                            editComposingRef.current ||
+                            Date.now() - editCompEndRef.current < 300
+                          ) {
+                            return;
+                          }
                           e.preventDefault();
                           cancelEdit();
-                        } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                        } else if (
+                          e.key === 'Enter' &&
+                          (e.metaKey || e.ctrlKey) &&
+                          !e.nativeEvent.isComposing &&
+                          !editComposingRef.current &&
+                          e.keyCode !== 229
+                        ) {
                           e.preventDefault();
                           confirmEdit();
                         }

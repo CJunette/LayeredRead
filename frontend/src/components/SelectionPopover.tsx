@@ -27,6 +27,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const lastCompositionEndRef = useRef(0);
 
   useEffect(() => {
     setMode('pill');
@@ -69,7 +71,23 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
+      if (e.key !== 'Escape') return;
+      // Never close while IME is composing or right after compositionend (macOS/third-party IMEs)
+      if (
+        e.isComposing ||
+        e.keyCode === 229 ||
+        composingRef.current ||
+        Date.now() - lastCompositionEndRef.current < 300
+      ) {
+        return;
+      }
+      // Never forcibly close the popover when the user is actively typing in an input/textarea
+      const targetEl = (e.target as HTMLElement | null) || (document.activeElement as HTMLElement | null);
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || targetEl?.isContentEditable) {
+        return;
+      }
+      onCancel();
     };
     const timer = setTimeout(() => {
       window.addEventListener('mousedown', handleClickOutside);
@@ -178,8 +196,24 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             placeholder={t.noteNewPlaceholder}
             value={newNoteTitle}
             onChange={(e) => setNewNoteTitle(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              lastCompositionEndRef.current = Date.now();
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                return;
+              }
+              if (
+                e.key === 'Enter' &&
+                !e.nativeEvent.isComposing &&
+                !composingRef.current &&
+                e.keyCode !== 229
+              ) {
                 e.preventDefault();
                 handleConfirmNewNote();
               }
@@ -258,8 +292,25 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         placeholder={t.popPlaceholder}
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+          lastCompositionEndRef.current = Date.now();
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            return;
+          }
+          if (
+            e.key === 'Enter' &&
+            (e.metaKey || e.ctrlKey) &&
+            !e.nativeEvent.isComposing &&
+            !composingRef.current &&
+            e.keyCode !== 229
+          ) {
             e.preventDefault();
             handleConfirmBranch();
           }
