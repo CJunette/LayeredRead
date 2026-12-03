@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CornerDownRight, Plus, StickyNote, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DocumentNote, PendingBranchSelection } from '../types';
+import { MarkdownContent } from './MarkdownContent';
 
 interface SelectionPopoverProps {
   selection: PendingBranchSelection;
@@ -185,7 +186,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
           </button>
         </div>
 
-        <div className="selection-popover-quote note-mode">“{selection.quoteText}”</div>
+        <div className="selection-popover-quote note-mode">
+          <MarkdownContent content={selection.quoteText} className="popover-quote-md" />
+        </div>
 
         <div className="note-create-row">
           <input
@@ -283,7 +286,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         </button>
       </div>
 
-      <div className="selection-popover-quote">“{selection.quoteText}”</div>
+      <div className="selection-popover-quote">
+        <MarkdownContent content={selection.quoteText} className="popover-quote-md" />
+      </div>
 
       <textarea
         ref={inputRef}

@@ -9,6 +9,8 @@ export interface QuoteMeta {
   page?: number;
   rects?: PdfRect[];
   message_id?: string;
+  start_offset?: number;
+  end_offset?: number;
 }
 
 export interface ChatMessage {

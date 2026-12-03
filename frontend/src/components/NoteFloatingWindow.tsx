@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DocumentNote, NoteCitation, TreeNode } from '../types';
+import { recoverCleanQuoteDisplay } from '../utils/selection';
+import { MarkdownContent } from './MarkdownContent';
 
 interface NoteFloatingWindowProps {
   notes: DocumentNote[];
@@ -52,6 +54,16 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
   const nodeMap = useMemo(() => {
     const m = new Map<string, TreeNode>();
     for (const n of allNodes) m.set(n.id, n);
+    return m;
+  }, [allNodes]);
+
+  const msgContentMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const n of allNodes) {
+      for (const msg of n.messages) {
+        m.set(msg.id, msg.content);
+      }
+    }
     return m;
   }, [allNodes]);
 
@@ -363,7 +375,15 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
                         <X size={11} />
                       </button>
                     </div>
-                    <div className="note-citation-quote">“{cit.quote_text}”</div>
+                    <div className="note-citation-quote">
+                      <MarkdownContent
+                        content={recoverCleanQuoteDisplay(
+                          cit.quote_text,
+                          cit.message_id ? msgContentMap.get(cit.message_id) : null
+                        )}
+                        className="note-citation-md"
+                      />
+                    </div>
                   </div>
                 ))}
               </div>

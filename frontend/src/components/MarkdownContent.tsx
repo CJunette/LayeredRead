@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import type { NoteCitation, TreeNode } from '../types';
+import { buildNormalizedIndex, findQuoteSpanInNorm } from '../utils/selection';
 
 export interface NoteCitationWithTitle extends NoteCitation {
   noteTitle: string;
@@ -32,81 +33,140 @@ const StaticMarkdown = React.memo(({ content }: { content: string }) => (
   </ReactMarkdown>
 ));
 
-interface CharPos {
-  node: Text;
-  offset: number;
-}
-
-/**
- * Flatten highlightable text nodes into a whitespace-normalized string with exact (node, offset) back-pointers.
- * Allows highlighting quotes that span across <strong>, <em>, <code>, <a>, or multiple paragraphs while
- * leaving rendered KaTeX formulas and <pre> code blocks untouched.
- */
-function buildNormalizedIndex(container: HTMLElement): { norm: string; map: CharPos[] } {
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const el = node.parentElement;
-      if (!el) return NodeFilter.FILTER_REJECT;
-      if (el.closest('.katex, pre, mark.branch-highlight, mark.note-highlight')) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      if (!node.nodeValue) {
-        return NodeFilter.FILTER_SKIP;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
+function clearExistingHighlights(container: HTMLElement) {
+  const prevMarks = container.querySelectorAll('mark.branch-highlight, mark.note-highlight');
+  prevMarks.forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+    parent.normalize();
   });
 
-  let norm = '';
-  const map: CharPos[] = [];
-  let prevWasSpace = true;
+  const prevKatex = container.querySelectorAll('.katex.katex-branch-hl, .katex.katex-note-hl');
+  prevKatex.forEach((el) => {
+    const k = el as HTMLElement;
+    k.classList.remove(
+      'katex-branch-hl',
+      'katex-note-hl',
+      'active-branch',
+      'active-citation'
+    );
+    delete k.dataset.branchId;
+    delete k.dataset.noteId;
+    delete k.dataset.citationId;
+    k.removeAttribute('title');
+  });
+}
 
-  let n: Node | null;
-  while ((n = walker.nextNode())) {
-    const tn = n as Text;
-    const val = tn.nodeValue || '';
-    for (let i = 0; i < val.length; i++) {
-      const ch = val[i];
-      if (/\s/.test(ch)) {
-        if (!prevWasSpace) {
-          norm += ' ';
-          map.push({ node: tn, offset: i });
-          prevWasSpace = true;
+function isNodeBetween(node: Node, firstNode: Node, lastNode: Node): boolean {
+  const afterFirst =
+    (firstNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const beforeLast =
+    (lastNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  return afterFirst && beforeLast;
+}
+
+function applyQuoteHighlights(
+  container: HTMLElement,
+  branches: TreeNode[],
+  noteCitations: NoteCitationWithTitle[]
+) {
+  clearExistingHighlights(container);
+
+  if (!branches.length && !noteCitations.length) return;
+
+  // Build ONE canonical normalized index over the clean unwrapped DOM so branches
+  // and note citations never obscure text from each other!
+  const { norm, map } = buildNormalizedIndex(container);
+  if (!norm || !map.length) return;
+
+  const branchAt: Array<TreeNode | null> = new Array(map.length).fill(null);
+  const noteAt: Array<NoteCitationWithTitle | null> = new Array(map.length).fill(null);
+
+  const katexNodes = Array.from(container.querySelectorAll('.katex')) as HTMLElement[];
+
+  for (const branch of branches) {
+    const span = findQuoteSpanInNorm(norm, branch.quote_text || '', branch.quote_meta);
+    if (!span) continue;
+    const [start, end] = span;
+    for (let i = start; i < end && i < map.length; i++) {
+      if (!branchAt[i]) branchAt[i] = branch;
+    }
+    const firstText = map[start]?.node;
+    const lastText = map[Math.min(end - 1, map.length - 1)]?.node;
+    if (firstText && lastText && katexNodes.length) {
+      for (const kEl of katexNodes) {
+        if (isNodeBetween(kEl, firstText, lastText)) {
+          kEl.classList.add('katex-branch-hl');
+          kEl.dataset.branchId = branch.id;
+          kEl.title = `L${branch.depth}: ${branch.title}`;
         }
-      } else {
-        norm += ch;
-        map.push({ node: tn, offset: i });
-        prevWasSpace = false;
       }
     }
   }
-  return { norm, map };
-}
 
-function wrapSpanInMarks(
-  map: CharPos[],
-  startIdx: number,
-  endIdx: number,
-  spec:
-    | { kind: 'branch'; branch: TreeNode }
-    | { kind: 'note'; citation: NoteCitationWithTitle }
-): boolean {
-  if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return false;
-
-  // Group contiguous indices by Text node
-  const segments: Array<{ node: Text; start: number; end: number }> = [];
-  for (let i = startIdx; i < endIdx; i++) {
-    const pos = map[i];
-    const last = segments[segments.length - 1];
-    if (last && last.node === pos.node) {
-      last.end = pos.offset + 1;
-    } else {
-      segments.push({ node: pos.node, start: pos.offset, end: pos.offset + 1 });
+  for (const citation of noteCitations) {
+    const span = findQuoteSpanInNorm(norm, citation.quote_text || '', citation.quote_meta);
+    if (!span) continue;
+    const [start, end] = span;
+    for (let i = start; i < end && i < map.length; i++) {
+      if (!noteAt[i]) noteAt[i] = citation;
+    }
+    const firstText = map[start]?.node;
+    const lastText = map[Math.min(end - 1, map.length - 1)]?.node;
+    if (firstText && lastText && katexNodes.length) {
+      for (const kEl of katexNodes) {
+        if (isNodeBetween(kEl, firstText, lastText)) {
+          kEl.classList.add('katex-note-hl');
+          kEl.dataset.noteId = citation.note_id;
+          kEl.dataset.citationId = citation.id;
+          kEl.title = kEl.title
+            ? `${kEl.title} | 📝 ${citation.noteTitle}`
+            : `📝 ${citation.noteTitle}`;
+        }
+      }
     }
   }
 
-  let wrappedAny = false;
-  // Apply in reverse order so splitting earlier offsets doesn't invalidate later ones on the same Text node
+  // Group contiguous indices that share the same (Text node, branch, citation)
+  interface Segment {
+    node: Text;
+    start: number;
+    end: number;
+    branch: TreeNode | null;
+    citation: NoteCitationWithTitle | null;
+  }
+
+  const segments: Segment[] = [];
+  for (let i = 0; i < map.length; i++) {
+    const b = branchAt[i];
+    const c = noteAt[i];
+    if (!b && !c) continue;
+    const pos = map[i];
+    const last = segments[segments.length - 1];
+    if (
+      last &&
+      last.node === pos.node &&
+      last.branch === b &&
+      last.citation === c &&
+      pos.offset <= last.end + 1
+    ) {
+      last.end = pos.offset + 1;
+    } else {
+      segments.push({
+        node: pos.node,
+        start: pos.offset,
+        end: pos.offset + 1,
+        branch: b,
+        citation: c,
+      });
+    }
+  }
+
+  // Apply in reverse order so splitting earlier offsets never invalidates later ones on the same Text node
   for (let s = segments.length - 1; s >= 0; s--) {
     const seg = segments[s];
     if (!seg.node.parentNode) continue;
@@ -120,98 +180,30 @@ function wrapSpanInMarks(
     range.setEnd(seg.node, clampedEnd);
 
     const mark = document.createElement('mark');
-    if (spec.kind === 'branch') {
-      mark.className = 'branch-highlight';
-      mark.dataset.branchId = spec.branch.id;
-      mark.title = `L${spec.branch.depth}: ${spec.branch.title}`;
-    } else {
-      mark.className = 'note-highlight';
-      mark.dataset.noteId = spec.citation.note_id;
-      mark.dataset.citationId = spec.citation.id;
-      mark.title = `📝 ${spec.citation.noteTitle}`;
+    const classes: string[] = [];
+    const titles: string[] = [];
+
+    if (seg.branch) {
+      classes.push('branch-highlight');
+      mark.dataset.branchId = seg.branch.id;
+      titles.push(`L${seg.branch.depth}: ${seg.branch.title}`);
     }
+    if (seg.citation) {
+      classes.push('note-highlight');
+      mark.dataset.noteId = seg.citation.note_id;
+      mark.dataset.citationId = seg.citation.id;
+      titles.push(`📝 ${seg.citation.noteTitle}`);
+    }
+    if (seg.branch && seg.citation) {
+      classes.push('dual-highlight');
+    }
+
+    mark.className = classes.join(' ');
+    mark.title = titles.join(' | ');
     try {
       range.surroundContents(mark);
-      wrappedAny = true;
     } catch {
       // ignore if DOM boundary prevents wrapping
-    }
-  }
-  return wrappedAny;
-}
-
-function buildQuoteCandidates(rawQuote: string): string[] {
-  const normFull = rawQuote.replace(/\s+/g, ' ').trim();
-  const candidates: string[] = [normFull];
-
-  const lineChunks = rawQuote
-    .split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length >= 4)
-    .sort((a, b) => b.length - a.length);
-  for (const c of lineChunks) {
-    if (!candidates.includes(c)) candidates.push(c);
-  }
-  if (normFull.length > 16) {
-    const head = normFull.slice(0, 16).trim();
-    const tail = normFull.slice(-16).trim();
-    if (head.length >= 4 && !candidates.includes(head)) candidates.push(head);
-    if (tail.length >= 4 && !candidates.includes(tail)) candidates.push(tail);
-  }
-  return candidates;
-}
-
-function applyQuoteHighlights(
-  container: HTMLElement,
-  branches: TreeNode[],
-  noteCitations: NoteCitationWithTitle[]
-) {
-  // Unwrap any prior marks cleanly first
-  const prevMarks = container.querySelectorAll('mark.branch-highlight, mark.note-highlight');
-  prevMarks.forEach((mark) => {
-    const parent = mark.parentNode;
-    if (!parent) return;
-    while (mark.firstChild) {
-      parent.insertBefore(mark.firstChild, mark);
-    }
-    parent.removeChild(mark);
-    parent.normalize();
-  });
-
-  if (!branches.length && !noteCitations.length) return;
-
-  for (const branch of branches) {
-    const rawQuote = (branch.quote_text || '').trim();
-    if (rawQuote.length < 2) continue;
-
-    // Rebuild index per item so previous mark insertions don't stale Text node references
-    const { norm, map } = buildNormalizedIndex(container);
-    if (!norm) continue;
-
-    for (const target of buildQuoteCandidates(rawQuote)) {
-      const idx = norm.indexOf(target);
-      if (idx !== -1) {
-        if (wrapSpanInMarks(map, idx, idx + target.length, { kind: 'branch', branch })) {
-          break;
-        }
-      }
-    }
-  }
-
-  for (const citation of noteCitations) {
-    const rawQuote = (citation.quote_text || '').trim();
-    if (rawQuote.length < 2) continue;
-
-    const { norm, map } = buildNormalizedIndex(container);
-    if (!norm) continue;
-
-    for (const target of buildQuoteCandidates(rawQuote)) {
-      const idx = norm.indexOf(target);
-      if (idx !== -1) {
-        if (wrapSpanInMarks(map, idx, idx + target.length, { kind: 'note', citation })) {
-          break;
-        }
-      }
     }
   }
 }
@@ -227,30 +219,34 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   className = '',
 }) => {
   const ref = useRef<HTMLDivElement>(null);
-  const branchKey = childBranches.map((b) => `${b.id}:${b.depth}:${b.title}:${b.quote_text || ''}`).join('|');
-  const citationKey = noteCitations.map((c) => `${c.id}:${c.note_id}:${c.noteTitle}:${c.quote_text}`).join('|');
+  const branchKey = childBranches
+    .map((b) => `${b.id}:${b.depth}:${b.title}:${b.quote_text || ''}:${b.quote_meta?.start_offset ?? ''}`)
+    .join('|');
+  const citationKey = noteCitations
+    .map((c) => `${c.id}:${c.note_id}:${c.noteTitle}:${c.quote_text}:${c.quote_meta?.start_offset ?? ''}`)
+    .join('|');
 
   useEffect(() => {
     if (!ref.current) return;
     applyQuoteHighlights(ref.current, childBranches, noteCitations);
   }, [content, branchKey, citationKey]);
 
-  // Toggle active blue border on matching branch <mark> spans without rebuilding DOM marks
+  // Toggle active blue border on matching branch <mark> & .katex spans without rebuilding DOM marks
   useEffect(() => {
     if (!ref.current) return;
-    const marks = ref.current.querySelectorAll('mark.branch-highlight');
-    marks.forEach((el) => {
+    const els = ref.current.querySelectorAll('mark.branch-highlight, .katex.katex-branch-hl');
+    els.forEach((el) => {
       const m = el as HTMLElement;
       const isMatch = Boolean(activeBranchId && m.dataset.branchId === activeBranchId);
       m.classList.toggle('active-branch', isMatch);
     });
   }, [activeBranchId, content, branchKey, citationKey]);
 
-  // Toggle active emerald border on matching note citation <mark> spans
+  // Toggle active emerald border on matching note citation <mark> & .katex spans
   useEffect(() => {
     if (!ref.current) return;
-    const marks = ref.current.querySelectorAll('mark.note-highlight');
-    marks.forEach((el) => {
+    const els = ref.current.querySelectorAll('mark.note-highlight, .katex.katex-note-hl');
+    els.forEach((el) => {
       const m = el as HTMLElement;
       const isMatch = Boolean(activeCitationId && m.dataset.citationId === activeCitationId);
       m.classList.toggle('active-citation', isMatch);
@@ -259,16 +255,22 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
-    const branchMark = target?.closest('mark.branch-highlight') as HTMLElement | null;
-    if (branchMark && branchMark.dataset.branchId && onClickBranch) {
+    const hl = target?.closest(
+      'mark.branch-highlight, mark.note-highlight, .katex.katex-branch-hl, .katex.katex-note-hl'
+    ) as HTMLElement | null;
+    if (!hl) return;
+
+    const hasBranch = Boolean(hl.dataset.branchId && onClickBranch);
+    const hasNote = Boolean(hl.dataset.noteId && hl.dataset.citationId && onClickNoteCitation);
+
+    if (hasNote && !hasBranch) {
       e.stopPropagation();
-      onClickBranch(branchMark.dataset.branchId);
+      onClickNoteCitation!(hl.dataset.noteId!, hl.dataset.citationId!);
       return;
     }
-    const noteMark = target?.closest('mark.note-highlight') as HTMLElement | null;
-    if (noteMark && noteMark.dataset.noteId && noteMark.dataset.citationId && onClickNoteCitation) {
+    if (hasBranch) {
       e.stopPropagation();
-      onClickNoteCitation(noteMark.dataset.noteId, noteMark.dataset.citationId);
+      onClickBranch!(hl.dataset.branchId!);
     }
   };
 

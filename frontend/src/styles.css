@@ -691,6 +691,57 @@ mark.note-highlight.active-citation {
   box-shadow: 0 0 0 4px rgba(5, 150, 105, 0.24);
 }
 
+/* When a passage is BOTH a branch quote AND a note citation */
+mark.branch-highlight.note-highlight.dual-highlight {
+  background: linear-gradient(180deg, rgba(254, 240, 138, 0.92) 0%, rgba(209, 250, 229, 0.92) 100%);
+  border-bottom: 2px solid #059669;
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.3);
+}
+
+mark.dual-highlight.active-branch {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(54, 82, 217, 0.22);
+}
+
+mark.dual-highlight.active-citation {
+  outline: 2px solid #059669;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(5, 150, 105, 0.26);
+}
+
+/* Continuous highlight on inline KaTeX formulas enclosed inside a highlighted range */
+.katex.katex-branch-hl {
+  background: rgba(254, 240, 138, 0.78);
+  border-bottom: 2px solid #eab308;
+  border-radius: 3px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.katex.katex-note-hl {
+  background: rgba(209, 250, 229, 0.85);
+  border-bottom: 2px solid #10b981;
+  border-radius: 3px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.katex.katex-branch-hl.katex-note-hl {
+  background: linear-gradient(180deg, rgba(254, 240, 138, 0.85) 0%, rgba(209, 250, 229, 0.88) 100%);
+  border-bottom: 2px solid #059669;
+}
+
+.katex.katex-branch-hl.active-branch {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.katex.katex-note-hl.active-citation {
+  outline: 2px solid #059669;
+  outline-offset: 1px;
+}
+
 .msg-item.citation-jump-flash .msg-bubble {
   animation: citationFlash 1.5s ease-out;
 }
@@ -1188,10 +1239,8 @@ mark.note-highlight.active-citation {
   border-left: 3px solid var(--highlight-border);
   padding: 5px 8px;
   border-radius: 0 4px 4px 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  max-height: 76px;
+  overflow-y: auto;
 }
 
 .selection-popover-quote.note-mode {
@@ -1573,12 +1622,42 @@ mark.note-highlight.active-citation {
 
 .note-citation-quote {
   font-size: 12px;
-  line-height: 1.48;
+  line-height: 1.5;
   color: var(--text-main);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.note-citation-md,
+.popover-quote-md {
+  font-size: 12px;
+  line-height: 1.5;
+  color: inherit;
+}
+
+.note-citation-md p,
+.popover-quote-md p {
+  margin: 0.22em 0;
+}
+
+.note-citation-md p:first-child,
+.popover-quote-md p:first-child {
+  margin-top: 0;
+}
+
+.note-citation-md p:last-child,
+.popover-quote-md p:last-child {
+  margin-bottom: 0;
+}
+
+.note-citation-md .katex,
+.popover-quote-md .katex {
+  font-size: 1.02em;
+}
+
+.note-citation-md .katex-display,
+.popover-quote-md .katex-display {
+  margin: 0.3em 0;
 }
 
 .note-editor-section {

@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, EyeOff, FileText, Layers, Maximize2, Minimize2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DocumentNote, PendingBranchSelection, TreeNode } from '../types';
+import { recoverCleanQuoteDisplay } from '../utils/selection';
 import { ChatWindow, type JumpToMessageTarget } from './ChatWindow';
+import { MarkdownContent } from './MarkdownContent';
 import { QuestionTree } from './QuestionTree';
 
 interface ExpansionWorkspaceProps {
@@ -192,6 +194,14 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   const nodeMap = useMemo(() => {
     const m = new Map<string, TreeNode>();
     for (const n of allNodes) m.set(n.id, n);
+    return m;
+  }, [allNodes]);
+
+  const msgContentMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const n of allNodes) {
+      for (const msg of n.messages) m.set(msg.id, msg.content);
+    }
     return m;
   }, [allNodes]);
 
@@ -594,7 +604,15 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                         </button>
                                       )}
                                     </div>
-                                    <div className="quote-banner-text">“{node.quote_text}”</div>
+                                    <div className="quote-banner-text">
+                                      <MarkdownContent
+                                        content={recoverCleanQuoteDisplay(
+                                          node.quote_text,
+                                          node.parent_message_id ? msgContentMap.get(node.parent_message_id) : null
+                                        )}
+                                        className="popover-quote-md"
+                                      />
+                                    </div>
                                   </div>
                                 )}
 

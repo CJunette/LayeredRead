@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, CornerDownRight, Pencil, RotateCcw, Send, Sparkles, Square } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DocumentNote, PendingBranchSelection, TreeNode } from '../types';
+import { computeNormalizedOffsetsForRange, extractCleanSelectionText } from '../utils/selection';
 import { MarkdownContent, type NoteCitationWithTitle } from './MarkdownContent';
 
 export interface JumpToMessageTarget {
@@ -208,12 +209,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const handleAssistantMouseUp = (msgId: string, e: React.MouseEvent<HTMLDivElement>) => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
-    const text = sel.toString().trim();
-    if (text.length < 2) return;
 
     const container = e.currentTarget;
     const range = sel.getRangeAt(0);
     if (!container.contains(range.commonAncestorContainer)) return;
+
+    const text = extractCleanSelectionText(range) || sel.toString().trim();
+    if (text.length < 2) return;
+
+    const mdBody = container.querySelector('.md-body') as HTMLElement | null;
+    const offsets = mdBody ? computeNormalizedOffsetsForRange(mdBody, range) : null;
 
     const rects = range.getClientRects();
     const topRect = rects[0] || range.getBoundingClientRect();
@@ -222,7 +227,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       parentMessageId: msgId,
       sourceKind: 'message',
       quoteText: text,
-      quoteMeta: { message_id: msgId },
+      quoteMeta: {
+        message_id: msgId,
+        ...(offsets || {}),
+      },
       anchorX: topRect.left + topRect.width / 2,
       anchorY: topRect.top,
     });
