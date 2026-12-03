@@ -52,6 +52,7 @@ export default function App() {
 
   // Resizable 3-column widths (percentages: left, middle, right)
   const [colWidths, setColWidths] = useState<[number, number, number]>([30, 30, 40]);
+  const [activeDivider, setActiveDivider] = useState<0 | 1 | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const draggingDividerRef = useRef<0 | 1 | null>(null);
 
@@ -123,43 +124,64 @@ export default function App() {
     })();
   }, []);
 
-  // Column resizer drag listeners
+  // Column resizer drag listeners (iframe-safe & never gets stuck)
   useEffect(() => {
+    const stopDrag = () => {
+      if (draggingDividerRef.current === null) return;
+      draggingDividerRef.current = null;
+      setActiveDivider(null);
+      document.body.classList.remove('is-dragging-ui');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
     const handleMove = (e: MouseEvent) => {
       const divider = draggingDividerRef.current;
       if (divider === null || !workspaceRef.current) return;
+      // If mouse button was released outside window/iframe, stop immediately
+      if ((e.buttons & 1) === 0) {
+        stopDrag();
+        return;
+      }
       const rect = workspaceRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
       const pct = ((e.clientX - rect.left) / rect.width) * 100;
 
       setColWidths(([left, mid, right]) => {
         if (divider === 0) {
-          const newLeft = Math.min(Math.max(20, pct), 55);
+          const newLeft = Math.min(Math.max(12, pct), 60);
           const totalRest = left + mid;
-          const newMid = Math.max(20, totalRest - newLeft);
+          const newMid = Math.max(16, totalRest - newLeft);
           const adjustedRight = Math.max(20, 100 - newLeft - newMid);
           return [newLeft, 100 - newLeft - adjustedRight, adjustedRight];
         } else {
-          const newRight = Math.min(Math.max(20, 100 - pct), 55);
-          const newMid = Math.max(20, 100 - left - newRight);
-          const adjustedLeft = Math.max(20, 100 - newMid - newRight);
+          const newRight = Math.min(Math.max(20, 100 - pct), 72);
+          const newMid = Math.max(16, 100 - left - newRight);
+          const adjustedLeft = Math.max(12, 100 - newMid - newRight);
           return [adjustedLeft, 100 - adjustedLeft - newRight, newRight];
         }
       });
     };
 
-    const handleUp = () => {
-      draggingDividerRef.current = null;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-
     window.addEventListener('mousemove', handleMove);
-    window.addEventListener('mouseup', handleUp);
+    window.addEventListener('mouseup', stopDrag);
+    window.addEventListener('blur', stopDrag);
     return () => {
       window.removeEventListener('mousemove', handleMove);
-      window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('mouseup', stopDrag);
+      window.removeEventListener('blur', stopDrag);
+      document.body.classList.remove('is-dragging-ui');
     };
   }, []);
+
+  const startDragDivider = (divider: 0 | 1, e: React.MouseEvent) => {
+    e.preventDefault();
+    draggingDividerRef.current = divider;
+    setActiveDivider(divider);
+    document.body.classList.add('is-dragging-ui');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
 
   const rootNode: TreeNode | null = useMemo(() => {
     if (!currentDoc) return null;
@@ -683,7 +705,7 @@ export default function App() {
       ) : (
         <main className="workspace" ref={workspaceRef}>
           {/* Left Column: Persistent Document / PDF Pane */}
-          <div style={{ width: `${colWidths[0]}%`, height: '100%', display: 'flex', flexDirection: 'column', minWidth: 240 }}>
+          <div style={{ width: `${colWidths[0]}%`, height: '100%', display: 'flex', flexDirection: 'column', minWidth: 180 }}>
             <DocumentPane
               document={currentDoc}
               pdfBranches={pdfBranches}
@@ -703,18 +725,14 @@ export default function App() {
           </div>
 
           <div
-            className="resizer"
-            onMouseDown={() => {
-              draggingDividerRef.current = 0;
-              document.body.style.cursor = 'col-resize';
-              document.body.style.userSelect = 'none';
-            }}
+            className={`resizer ${activeDivider === 0 ? 'active' : ''}`}
+            onMouseDown={(e) => startDragDivider(0, e)}
           />
 
           {/* Middle Column: Persistent Root Conversation */}
           <section
             className={`pane ${maximizedNodeId === rootNode.id ? 'pane-maximized' : ''}`}
-            style={{ width: `${colWidths[1]}%`, minWidth: 260 }}
+            style={{ width: `${colWidths[1]}%`, minWidth: 200 }}
           >
             <div className="pane-header">
               <div className="pane-title">
@@ -769,12 +787,8 @@ export default function App() {
           </section>
 
           <div
-            className="resizer"
-            onMouseDown={() => {
-              draggingDividerRef.current = 1;
-              document.body.style.cursor = 'col-resize';
-              document.body.style.userSelect = 'none';
-            }}
+            className={`resizer ${activeDivider === 1 ? 'active' : ''}`}
+            onMouseDown={(e) => startDragDivider(1, e)}
           />
 
           {/* Right Column: Question Tree + Open Expansion Windows */}

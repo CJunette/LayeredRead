@@ -248,7 +248,7 @@ button {
 .pane {
   display: flex;
   flex-direction: column;
-  min-width: 240px;
+  min-width: 180px;
   height: 100%;
   background: var(--bg-surface);
   overflow: hidden;
@@ -283,19 +283,38 @@ button {
 }
 
 .resizer {
-  width: 5px;
+  position: relative;
+  width: 6px;
   cursor: col-resize;
   background: var(--bg-app);
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
   transition: background 0.15s;
   flex-shrink: 0;
+  z-index: 20;
+}
+
+.resizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+  cursor: col-resize;
 }
 
 .resizer:hover,
 .resizer.active {
   background: var(--accent-soft);
   border-color: var(--accent);
+}
+
+/* Prevent iframes / PDF text layers from swallowing mousemove/mouseup during drag */
+body.is-dragging-ui iframe,
+body.is-dragging-ui .web-iframe,
+body.is-dragging-ui .pdf-text-layer {
+  pointer-events: none !important;
 }
 
 /* ---------- Left Document Pane (PDF & Webpage) ---------- */
@@ -922,6 +941,12 @@ mark.dual-highlight.active-citation {
   align-items: stretch;
   min-height: 100%;
   width: max-content;
+}
+
+.expansions-trailing-spacer {
+  width: clamp(320px, 45vw, 620px);
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .layer-connectors-svg {

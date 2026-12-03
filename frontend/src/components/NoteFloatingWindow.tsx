@@ -137,11 +137,22 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
     }, 550);
   };
 
-  // Dragging handlers
+  // Dragging handlers (iframe-safe)
   useEffect(() => {
+    const onUp = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      document.body.classList.remove('is-dragging-ui');
+      document.body.style.userSelect = '';
+    };
+
     const onMove = (e: MouseEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
+      if ((e.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
       const winW = winRef.current?.offsetWidth || 436;
       const maxX = Math.max(12, window.innerWidth - Math.min(winW, 180));
       const maxY = Math.max(66, window.innerHeight - 80);
@@ -150,17 +161,14 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
       setPos({ x: nextX, y: nextY });
     };
 
-    const onUp = () => {
-      if (!dragRef.current) return;
-      dragRef.current = null;
-      document.body.style.userSelect = '';
-    };
-
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      document.body.classList.remove('is-dragging-ui');
     };
   }, []);
 
@@ -174,6 +182,7 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
       origX: pos.x,
       origY: pos.y,
     };
+    document.body.classList.add('is-dragging-ui');
     document.body.style.userSelect = 'none';
   };
 

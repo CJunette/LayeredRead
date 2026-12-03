@@ -133,9 +133,23 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   latestWidthsRef.current = layerWidths;
 
   useEffect(() => {
+    const handleMouseUp = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setResizingDepth(null);
+      document.body.classList.remove('is-dragging-ui');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      saveLayerWidths(latestWidthsRef.current);
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
+      if ((e.buttons & 1) === 0) {
+        handleMouseUp();
+        return;
+      }
       const nextWidth = Math.min(
         MAX_LAYER_WIDTH,
         Math.max(MIN_LAYER_WIDTH, Math.round(drag.startWidth + (e.clientX - drag.startX)))
@@ -146,20 +160,14 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
       });
     };
 
-    const handleMouseUp = () => {
-      if (!dragRef.current) return;
-      dragRef.current = null;
-      setResizingDepth(null);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      saveLayerWidths(latestWidthsRef.current);
-    };
-
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp);
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp);
+      document.body.classList.remove('is-dragging-ui');
     };
   }, []);
 
@@ -169,6 +177,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
     const currentWidth = layerWidths[depth] ?? DEFAULT_LAYER_WIDTH;
     dragRef.current = { depth, startX: e.clientX, startWidth: currentWidth };
     setResizingDepth(depth);
+    document.body.classList.add('is-dragging-ui');
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   };
@@ -379,7 +388,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
     });
     const el = cardRefs.current.get(focusedNodeId);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     }
   }, [focusedNodeId, focusSeq, layerColumns.length]);
 
@@ -655,6 +664,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                 </div>
               );
             })}
+            <div className="expansions-trailing-spacer" aria-hidden="true" />
           </div>
         )}
       </div>
