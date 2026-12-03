@@ -1299,8 +1299,19 @@ mark.dual-highlight.active-citation {
 
 .note-create-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
+}
+
+.note-create-textarea {
+  min-height: 32px;
+  max-height: 92px;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: none;
+  overflow-y: hidden;
+  word-break: break-word;
 }
 
 .btn-emerald {
@@ -1508,21 +1519,28 @@ mark.dual-highlight.active-citation {
 
 .note-title-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
 .note-title-input {
   flex: 1;
   min-width: 0;
+  min-height: 32px;
+  max-height: 112px;
+  resize: none;
+  overflow-y: hidden;
   border: 1px solid transparent;
   border-radius: 7px;
   padding: 5px 8px;
+  font-family: inherit;
   font-size: 15px;
   font-weight: 650;
+  line-height: 1.42;
   color: var(--text-main);
   background: transparent;
   outline: none;
+  word-break: break-word;
   transition: border-color 0.15s, background 0.15s;
 }
 
@@ -1541,6 +1559,7 @@ mark.dual-highlight.active-citation {
   gap: 3px;
   font-size: 11px;
   padding: 2px 7px;
+  margin-top: 6px;
   border-radius: 999px;
   flex-shrink: 0;
 }

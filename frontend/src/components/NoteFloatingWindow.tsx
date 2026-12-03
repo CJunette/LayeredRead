@@ -78,6 +78,8 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
 
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const winRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Draft editing + auto-save state
   const [draftTitle, setDraftTitle] = useState(activeNote?.title ?? '');
@@ -127,6 +129,28 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
       flushSave();
     };
   }, [flushSave]);
+
+  // Auto-fit note title textarea height to content (up to 112px, then scroll)
+  const syncTitleHeight = useCallback(() => {
+    const el = titleInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxH = 112;
+    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  }, []);
+
+  useEffect(() => {
+    syncTitleHeight();
+  }, [draftTitle, activeNote?.id, syncTitleHeight]);
+
+  useEffect(() => {
+    const win = winRef.current;
+    if (!win || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => syncTitleHeight());
+    ro.observe(win);
+    return () => ro.disconnect();
+  }, [syncTitleHeight]);
 
   const scheduleSave = (noteId: string, nextTitle: string, nextContent: string) => {
     dirtyRef.current = { noteId, title: nextTitle, content: nextContent };
@@ -317,15 +341,23 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
       ) : (
         <div className="note-float-body">
           <div className="note-title-row">
-            <input
-              type="text"
+            <textarea
+              ref={titleInputRef}
+              rows={1}
               className="note-title-input"
               placeholder={t.noteWinTitlePlaceholder}
               value={draftTitle}
               onChange={(e) => {
-                const v = e.target.value;
+                const v = e.target.value.replace(/\r?\n/g, ' ');
                 setDraftTitle(v);
                 scheduleSave(activeNote.id, v, draftContent);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  flushSave();
+                  bodyTextareaRef.current?.focus();
+                }
               }}
               onBlur={flushSave}
             />
@@ -401,6 +433,7 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
 
           <div className="note-editor-section">
             <textarea
+              ref={bodyTextareaRef}
               className="note-body-textarea"
               placeholder={t.noteWinBodyPlaceholder}
               value={draftContent}

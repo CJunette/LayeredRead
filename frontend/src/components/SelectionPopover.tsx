@@ -27,7 +27,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const [newNoteTitle, setNewNoteTitle] = useState('');
   const [customPos, setCustomPos] = useState<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const noteInputRef = useRef<HTMLInputElement>(null);
+  const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
@@ -48,6 +48,15 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       noteInputRef.current?.focus();
     }
   }, [mode]);
+
+  useEffect(() => {
+    const el = noteInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxH = 92;
+    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  }, [newNoteTitle, mode]);
 
   // Smooth iframe-safe dragging for the expanded branch / note popover
   useEffect(() => {
@@ -253,14 +262,13 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         </div>
 
         <div className="note-create-row">
-          <input
+          <textarea
             ref={noteInputRef}
-            type="text"
-            className="text-input"
-            style={{ height: 32, padding: '0 9px', fontSize: 12.5 }}
+            rows={1}
+            className="text-input note-create-textarea"
             placeholder={t.noteNewPlaceholder}
             value={newNoteTitle}
-            onChange={(e) => setNewNoteTitle(e.target.value)}
+            onChange={(e) => setNewNoteTitle(e.target.value.replace(/\r?\n/g, ' '))}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
