@@ -1,11 +1,18 @@
 import json
+import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 from .config import DB_PATH, DEFAULT_GEMINI_MODEL, DEFAULT_READING_PROMPT
+
+
+def _active_db_path() -> Path:
+    env_path = os.environ.get("READING_DB_PATH")
+    return Path(env_path) if env_path else DB_PATH
 
 
 def utc_now() -> str:
@@ -14,7 +21,9 @@ def utc_now() -> str:
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    db_path = _active_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
