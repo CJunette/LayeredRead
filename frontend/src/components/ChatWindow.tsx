@@ -1,13 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, CornerDownRight, Pencil, RotateCcw, Send, Sparkles, Square } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { PendingBranchSelection, TreeNode } from '../types';
-import { MarkdownContent } from './MarkdownContent';
+import type { DocumentNote, PendingBranchSelection, TreeNode } from '../types';
+import { MarkdownContent, type NoteCitationWithTitle } from './MarkdownContent';
+
+export interface JumpToMessageTarget {
+  nodeId: string;
+  messageId: string;
+  citationId?: string;
+  seq: number;
+}
 
 interface ChatWindowProps {
   node: TreeNode;
   allNodes: TreeNode[];
+  allNotes?: DocumentNote[];
   focusedNodeId?: string | null;
+  activeCitationId?: string | null;
+  jumpToMessage?: JumpToMessageTarget | null;
   streamingText: string | null;
   errorText: string | null;
   placeholder: string;
@@ -18,12 +28,16 @@ interface ChatWindowProps {
   onStopStream?: (nodeId: string) => void;
   onSelectMessageText: (selection: PendingBranchSelection) => void;
   onClickBranch: (nodeId: string) => void;
+  onClickNoteCitation?: (noteId: string, citationId: string) => void;
 }
 
 export const ChatWindow: React.FC<ChatWindowProps> = ({
   node,
   allNodes,
+  allNotes = [],
   focusedNodeId = null,
+  activeCitationId = null,
+  jumpToMessage = null,
   streamingText,
   errorText,
   placeholder,
@@ -34,17 +48,69 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onStopStream,
   onSelectMessageText,
   onClickBranch,
+  onClickNoteCitation,
 }) => {
   const { t } = useI18n();
   const [input, setInput] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [detachedFromBottom, setDetachedFromBottom] = useState(false);
+  const [flashedMsgId, setFlashedMsgId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const isStreaming = streamingText !== null;
+
+  // Group note citations belonging to messages in this node
+  const citationsByMessage = useMemo(() => {
+    const map = new Map<string, NoteCitationWithTitle[]>();
+    for (const note of allNotes) {
+      for (const cit of note.citations) {
+        if (cit.source_kind === 'message' && cit.message_id) {
+          const list = map.get(cit.message_id) || [];
+          list.push({ ...cit, noteTitle: note.title });
+          map.set(cit.message_id, list);
+        }
+      }
+    }
+    return map;
+  }, [allNotes]);
+
+  // Smoothly scroll to a jumped citation's exact mark or message bubble
+  useEffect(() => {
+    if (!jumpToMessage || jumpToMessage.nodeId !== node.id) return;
+    const scrollTarget = () => {
+      const listEl = listRef.current;
+      if (!listEl) return;
+      detachAutoScroll();
+      let targetEl: Element | null = null;
+      if (jumpToMessage.citationId) {
+        targetEl = listEl.querySelector(
+          `mark.note-highlight[data-citation-id="${CSS.escape(jumpToMessage.citationId)}"]`
+        );
+      }
+      if (!targetEl && jumpToMessage.messageId) {
+        targetEl = listEl.querySelector(`[data-message-id="${CSS.escape(jumpToMessage.messageId)}"]`);
+      }
+      if (targetEl) {
+        programmaticScrollRef.current = true;
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        setTimeout(() => {
+          programmaticScrollRef.current = false;
+        }, 450);
+      }
+      if (jumpToMessage.messageId) {
+        setFlashedMsgId(jumpToMessage.messageId);
+      }
+    };
+    const t1 = setTimeout(scrollTarget, 40);
+    const t2 = setTimeout(() => setFlashedMsgId(null), 1600);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [jumpToMessage, node.id]);
 
   const detachAutoScroll = () => {
     stickToBottomRef.current = false;
@@ -213,7 +279,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           };
 
           return (
-            <div key={msg.id} className="msg-item">
+            <div
+              key={msg.id}
+              data-message-id={msg.id}
+              className={`msg-item ${flashedMsgId === msg.id ? 'citation-jump-flash' : ''}`}
+            >
               <div className="msg-meta">
                 <span className={`msg-role-tag ${msg.role}`}>
                   {msg.role === 'user'
@@ -290,6 +360,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     childBranches={childBranches}
                     activeBranchId={focusedNodeId}
                     onClickBranch={onClickBranch}
+                    noteCitations={citationsByMessage.get(msg.id) || []}
+                    activeCitationId={activeCitationId}
+                    onClickNoteCitation={onClickNoteCitation}
                   />
                   {childBranches.length > 0 && (
                     <div className="msg-child-chips">

@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ChevronUp, EyeOff, FileText, Layers, Maximize2, Minimize2 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { PendingBranchSelection, TreeNode } from '../types';
-import { ChatWindow } from './ChatWindow';
+import type { DocumentNote, PendingBranchSelection, TreeNode } from '../types';
+import { ChatWindow, type JumpToMessageTarget } from './ChatWindow';
 import { QuestionTree } from './QuestionTree';
 
 interface ExpansionWorkspaceProps {
   rootNode: TreeNode;
   allNodes: TreeNode[];
+  allNotes: DocumentNote[];
   focusedNodeId: string | null;
   focusSeq: number;
+  activeCitationId: string | null;
+  jumpToMessage: JumpToMessageTarget | null;
   maximizedNodeId: string | null;
   streamingByNode: Record<string, string | null>;
   errorByNode: Record<string, string | null>;
@@ -22,6 +25,7 @@ interface ExpansionWorkspaceProps {
   onEditMessage: (nodeId: string, messageId: string, newPrompt: string) => void;
   onStopStream: (nodeId: string) => void;
   onSelectMessageText: (selection: PendingBranchSelection) => void;
+  onClickNoteCitation: (noteId: string, citationId: string) => void;
   onJumpToPdfPage: (page: number) => void;
 }
 
@@ -90,8 +94,11 @@ function depthBadgeClass(depth: number): string {
 export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   rootNode,
   allNodes,
+  allNotes,
   focusedNodeId,
   focusSeq,
+  activeCitationId,
+  jumpToMessage,
   maximizedNodeId,
   streamingByNode,
   errorByNode,
@@ -104,6 +111,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   onEditMessage,
   onStopStream,
   onSelectMessageText,
+  onClickNoteCitation,
   onJumpToPdfPage,
 }) => {
   const { t } = useI18n();
@@ -594,7 +602,10 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                   <ChatWindow
                                     node={node}
                                     allNodes={allNodes}
+                                    allNotes={allNotes}
                                     focusedNodeId={focusedNodeId}
+                                    activeCitationId={activeCitationId}
+                                    jumpToMessage={jumpToMessage}
                                     streamingText={streamingByNode[node.id] ?? null}
                                     errorText={errorByNode[node.id] ?? null}
                                     placeholder={t.branchPlaceholder}
@@ -602,6 +613,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                                     onEditMessage={onEditMessage}
                                     onStopStream={onStopStream}
                                     onSelectMessageText={onSelectMessageText}
+                                    onClickNoteCitation={onClickNoteCitation}
                                     onClickBranch={(childId) => {
                                       const child = nodeMap.get(childId);
                                       if (child && !child.is_open) onToggleNodeOpen(childId, true);

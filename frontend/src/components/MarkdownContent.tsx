@@ -3,13 +3,20 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import type { TreeNode } from '../types';
+import type { NoteCitation, TreeNode } from '../types';
+
+export interface NoteCitationWithTitle extends NoteCitation {
+  noteTitle: string;
+}
 
 interface MarkdownContentProps {
   content: string;
   childBranches?: TreeNode[];
   activeBranchId?: string | null;
   onClickBranch?: (nodeId: string) => void;
+  noteCitations?: NoteCitationWithTitle[];
+  activeCitationId?: string | null;
+  onClickNoteCitation?: (noteId: string, citationId: string) => void;
   className?: string;
 }
 
@@ -40,7 +47,7 @@ function buildNormalizedIndex(container: HTMLElement): { norm: string; map: Char
     acceptNode(node) {
       const el = node.parentElement;
       if (!el) return NodeFilter.FILTER_REJECT;
-      if (el.closest('.katex, pre, mark.branch-highlight')) {
+      if (el.closest('.katex, pre, mark.branch-highlight, mark.note-highlight')) {
         return NodeFilter.FILTER_REJECT;
       }
       if (!node.nodeValue) {
@@ -80,7 +87,9 @@ function wrapSpanInMarks(
   map: CharPos[],
   startIdx: number,
   endIdx: number,
-  branch: TreeNode
+  spec:
+    | { kind: 'branch'; branch: TreeNode }
+    | { kind: 'note'; citation: NoteCitationWithTitle }
 ): boolean {
   if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return false;
 
@@ -111,9 +120,16 @@ function wrapSpanInMarks(
     range.setEnd(seg.node, clampedEnd);
 
     const mark = document.createElement('mark');
-    mark.className = 'branch-highlight';
-    mark.dataset.branchId = branch.id;
-    mark.title = `L${branch.depth}: ${branch.title}`;
+    if (spec.kind === 'branch') {
+      mark.className = 'branch-highlight';
+      mark.dataset.branchId = spec.branch.id;
+      mark.title = `L${spec.branch.depth}: ${spec.branch.title}`;
+    } else {
+      mark.className = 'note-highlight';
+      mark.dataset.noteId = spec.citation.note_id;
+      mark.dataset.citationId = spec.citation.id;
+      mark.title = `📝 ${spec.citation.noteTitle}`;
+    }
     try {
       range.surroundContents(mark);
       wrappedAny = true;
@@ -124,9 +140,34 @@ function wrapSpanInMarks(
   return wrappedAny;
 }
 
-function applyQuoteHighlights(container: HTMLElement, branches: TreeNode[]) {
+function buildQuoteCandidates(rawQuote: string): string[] {
+  const normFull = rawQuote.replace(/\s+/g, ' ').trim();
+  const candidates: string[] = [normFull];
+
+  const lineChunks = rawQuote
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  for (const c of lineChunks) {
+    if (!candidates.includes(c)) candidates.push(c);
+  }
+  if (normFull.length > 16) {
+    const head = normFull.slice(0, 16).trim();
+    const tail = normFull.slice(-16).trim();
+    if (head.length >= 4 && !candidates.includes(head)) candidates.push(head);
+    if (tail.length >= 4 && !candidates.includes(tail)) candidates.push(tail);
+  }
+  return candidates;
+}
+
+function applyQuoteHighlights(
+  container: HTMLElement,
+  branches: TreeNode[],
+  noteCitations: NoteCitationWithTitle[]
+) {
   // Unwrap any prior marks cleanly first
-  const prevMarks = container.querySelectorAll('mark.branch-highlight');
+  const prevMarks = container.querySelectorAll('mark.branch-highlight, mark.note-highlight');
   prevMarks.forEach((mark) => {
     const parent = mark.parentNode;
     if (!parent) return;
@@ -137,39 +178,37 @@ function applyQuoteHighlights(container: HTMLElement, branches: TreeNode[]) {
     parent.normalize();
   });
 
-  if (!branches.length) return;
+  if (!branches.length && !noteCitations.length) return;
 
   for (const branch of branches) {
     const rawQuote = (branch.quote_text || '').trim();
     if (rawQuote.length < 2) continue;
 
-    // Rebuild index per branch so previous mark insertions don't stale Text node references
+    // Rebuild index per item so previous mark insertions don't stale Text node references
     const { norm, map } = buildNormalizedIndex(container);
     if (!norm) continue;
 
-    const normFull = rawQuote.replace(/\s+/g, ' ').trim();
-    const candidates: string[] = [normFull];
-
-    // Also try line chunks or long sub-phrases if quote crossed a KaTeX block
-    const lineChunks = rawQuote
-      .split(/\r?\n/)
-      .map((l) => l.replace(/\s+/g, ' ').trim())
-      .filter((l) => l.length >= 4)
-      .sort((a, b) => b.length - a.length);
-    for (const c of lineChunks) {
-      if (!candidates.includes(c)) candidates.push(c);
-    }
-    if (normFull.length > 16) {
-      const head = normFull.slice(0, 16).trim();
-      const tail = normFull.slice(-16).trim();
-      if (head.length >= 4 && !candidates.includes(head)) candidates.push(head);
-      if (tail.length >= 4 && !candidates.includes(tail)) candidates.push(tail);
-    }
-
-    for (const target of candidates) {
+    for (const target of buildQuoteCandidates(rawQuote)) {
       const idx = norm.indexOf(target);
       if (idx !== -1) {
-        if (wrapSpanInMarks(map, idx, idx + target.length, branch)) {
+        if (wrapSpanInMarks(map, idx, idx + target.length, { kind: 'branch', branch })) {
+          break;
+        }
+      }
+    }
+  }
+
+  for (const citation of noteCitations) {
+    const rawQuote = (citation.quote_text || '').trim();
+    if (rawQuote.length < 2) continue;
+
+    const { norm, map } = buildNormalizedIndex(container);
+    if (!norm) continue;
+
+    for (const target of buildQuoteCandidates(rawQuote)) {
+      const idx = norm.indexOf(target);
+      if (idx !== -1) {
+        if (wrapSpanInMarks(map, idx, idx + target.length, { kind: 'note', citation })) {
           break;
         }
       }
@@ -182,17 +221,21 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   childBranches = [],
   activeBranchId = null,
   onClickBranch,
+  noteCitations = [],
+  activeCitationId = null,
+  onClickNoteCitation,
   className = '',
 }) => {
   const ref = useRef<HTMLDivElement>(null);
   const branchKey = childBranches.map((b) => `${b.id}:${b.depth}:${b.title}:${b.quote_text || ''}`).join('|');
+  const citationKey = noteCitations.map((c) => `${c.id}:${c.note_id}:${c.noteTitle}:${c.quote_text}`).join('|');
 
   useEffect(() => {
     if (!ref.current) return;
-    applyQuoteHighlights(ref.current, childBranches);
-  }, [content, branchKey]);
+    applyQuoteHighlights(ref.current, childBranches, noteCitations);
+  }, [content, branchKey, citationKey]);
 
-  // Toggle active blue border on matching <mark> spans without rebuilding DOM marks
+  // Toggle active blue border on matching branch <mark> spans without rebuilding DOM marks
   useEffect(() => {
     if (!ref.current) return;
     const marks = ref.current.querySelectorAll('mark.branch-highlight');
@@ -201,14 +244,31 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
       const isMatch = Boolean(activeBranchId && m.dataset.branchId === activeBranchId);
       m.classList.toggle('active-branch', isMatch);
     });
-  }, [activeBranchId, content, branchKey]);
+  }, [activeBranchId, content, branchKey, citationKey]);
+
+  // Toggle active emerald border on matching note citation <mark> spans
+  useEffect(() => {
+    if (!ref.current) return;
+    const marks = ref.current.querySelectorAll('mark.note-highlight');
+    marks.forEach((el) => {
+      const m = el as HTMLElement;
+      const isMatch = Boolean(activeCitationId && m.dataset.citationId === activeCitationId);
+      m.classList.toggle('active-citation', isMatch);
+    });
+  }, [activeCitationId, content, branchKey, citationKey]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
-    const mark = target?.closest('mark.branch-highlight') as HTMLElement | null;
-    if (mark && mark.dataset.branchId && onClickBranch) {
+    const branchMark = target?.closest('mark.branch-highlight') as HTMLElement | null;
+    if (branchMark && branchMark.dataset.branchId && onClickBranch) {
       e.stopPropagation();
-      onClickBranch(mark.dataset.branchId);
+      onClickBranch(branchMark.dataset.branchId);
+      return;
+    }
+    const noteMark = target?.closest('mark.note-highlight') as HTMLElement | null;
+    if (noteMark && noteMark.dataset.noteId && noteMark.dataset.citationId && onClickNoteCitation) {
+      e.stopPropagation();
+      onClickNoteCitation(noteMark.dataset.noteId, noteMark.dataset.citationId);
     }
   };
 

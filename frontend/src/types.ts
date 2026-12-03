@@ -46,6 +46,27 @@ export interface DocumentSummary {
   updated_at: string;
 }
 
+export interface NoteCitation {
+  id: string;
+  note_id: string;
+  source_kind: 'message' | 'pdf';
+  node_id: string | null;
+  message_id: string | null;
+  quote_text: string;
+  quote_meta: QuoteMeta | null;
+  created_at: string;
+}
+
+export interface DocumentNote {
+  id: string;
+  document_id: string;
+  title: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
+  citations: NoteCitation[];
+}
+
 export interface DocumentFull {
   id: string;
   title: string;
@@ -58,6 +79,7 @@ export interface DocumentFull {
   created_at: string;
   updated_at: string;
   nodes: TreeNode[];
+  notes: DocumentNote[];
 }
 
 export interface ModelOption {

@@ -83,6 +83,25 @@ class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1)
 
 
+class CitationPayload(BaseModel):
+    node_id: Optional[str] = None
+    message_id: Optional[str] = None
+    source_kind: str = Field(..., pattern="^(message|pdf)$")
+    quote_text: str = Field(..., min_length=1)
+    quote_meta: Optional[dict[str, Any]] = None
+
+
+class CreateNoteRequest(BaseModel):
+    title: Optional[str] = ""
+    content: Optional[str] = ""
+    initial_citation: Optional[CitationPayload] = None
+
+
+class UpdateNoteRequest(BaseModel):
+    title: Optional[str] = None
+    content: Optional[str] = None
+
+
 # ---------- System & Settings ----------
 
 
@@ -392,6 +411,65 @@ async def edit_message_and_regenerate(node_id: str, message_id: str, body: ChatR
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ---------- Annotated Notes & Citations ----------
+
+
+@app.post("/api/documents/{doc_id}/notes")
+def create_note_endpoint(doc_id: str, body: CreateNoteRequest):
+    title = (body.title or "").strip()
+    if not title and body.initial_citation:
+        cleaned = " ".join(body.initial_citation.quote_text.split())
+        title = (cleaned[:26] + "…") if len(cleaned) > 26 else cleaned
+    try:
+        note = db.create_note(
+            document_id=doc_id,
+            title=title or "未命名笔记",
+            content=body.content or "",
+            initial_citation=body.initial_citation.model_dump() if body.initial_citation else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return note
+
+
+@app.patch("/api/notes/{note_id}")
+def update_note_endpoint(note_id: str, body: UpdateNoteRequest):
+    note = db.update_note(note_id, title=body.title, content=body.content)
+    if not note:
+        raise HTTPException(status_code=404, detail="笔记不存在")
+    return note
+
+
+@app.delete("/api/notes/{note_id}")
+def delete_note_endpoint(note_id: str):
+    if not db.delete_note(note_id):
+        raise HTTPException(status_code=404, detail="笔记不存在")
+    return {"deleted": True, "id": note_id}
+
+
+@app.post("/api/notes/{note_id}/citations")
+def add_citation_endpoint(note_id: str, body: CitationPayload):
+    note = db.add_citation_to_note(
+        note_id=note_id,
+        source_kind=body.source_kind,
+        quote_text=body.quote_text,
+        node_id=body.node_id,
+        message_id=body.message_id,
+        quote_meta=body.quote_meta,
+    )
+    if not note:
+        raise HTTPException(status_code=404, detail="笔记不存在")
+    return note
+
+
+@app.delete("/api/citations/{citation_id}")
+def delete_citation_endpoint(citation_id: str):
+    note = db.delete_citation(citation_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="引用不存在")
+    return note
 
 
 # ---------- Static Frontend Hosting ----------

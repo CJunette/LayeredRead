@@ -71,9 +71,33 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS notes (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS note_citations (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                node_id TEXT,
+                message_id TEXT,
+                source_kind TEXT NOT NULL,
+                quote_text TEXT NOT NULL,
+                quote_meta_json TEXT,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_nodes_document_id ON nodes(document_id);
             CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id);
             CREATE INDEX IF NOT EXISTS idx_messages_node_id ON messages(node_id);
+            CREATE INDEX IF NOT EXISTS idx_notes_document_id ON notes(document_id);
+            CREATE INDEX IF NOT EXISTS idx_note_citations_note_id ON note_citations(note_id);
+            CREATE INDEX IF NOT EXISTS idx_note_citations_doc_id ON note_citations(document_id);
             """
         )
 
@@ -195,6 +219,13 @@ def _row_to_node(r: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+def _row_to_citation(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["quote_meta"] = json.loads(d["quote_meta_json"]) if d.get("quote_meta_json") else None
+    d.pop("quote_meta_json", None)
+    return d
+
+
 def get_document_full(doc_id: str) -> Optional[dict[str, Any]]:
     with get_conn() as conn:
         doc_row = conn.execute(
@@ -232,8 +263,28 @@ def get_document_full(doc_id: str) -> Optional[dict[str, Any]]:
         for node in nodes:
             node["messages"] = msgs_by_node.get(node["id"], [])
 
+        note_rows = conn.execute(
+            "SELECT * FROM notes WHERE document_id = ? ORDER BY updated_at DESC, created_at DESC",
+            (doc_id,),
+        ).fetchall()
+        cit_rows = conn.execute(
+            "SELECT * FROM note_citations WHERE document_id = ? ORDER BY created_at ASC, rowid ASC",
+            (doc_id,),
+        ).fetchall()
+        cits_by_note: dict[str, list[dict[str, Any]]] = {}
+        for cr in cit_rows:
+            cd = _row_to_citation(cr)
+            cits_by_note.setdefault(cd["note_id"], []).append(cd)
+
+        notes: list[dict[str, Any]] = []
+        for nr in note_rows:
+            nd = dict(nr)
+            nd["citations"] = cits_by_note.get(nd["id"], [])
+            notes.append(nd)
+
         doc = dict(doc_row)
         doc["nodes"] = nodes
+        doc["notes"] = notes
         return doc
 
 
@@ -420,3 +471,128 @@ def get_node_with_ancestors(node_id: str) -> tuple[dict[str, Any], list[dict[str
             chain.append(node)
 
         return dict(doc_row), chain
+
+
+# ---------- Annotated Notes & Citations ----------
+
+
+def _get_note_with_citations_conn(conn: sqlite3.Connection, note_id: str) -> Optional[dict[str, Any]]:
+    row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+    if not row:
+        return None
+    cits = conn.execute(
+        "SELECT * FROM note_citations WHERE note_id = ? ORDER BY created_at ASC, rowid ASC",
+        (note_id,),
+    ).fetchall()
+    d = dict(row)
+    d["citations"] = [_row_to_citation(c) for c in cits]
+    return d
+
+
+def create_note(
+    document_id: str,
+    title: str,
+    content: str = "",
+    initial_citation: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    note_id = str(uuid.uuid4())
+    now = utc_now()
+    clean_title = title.strip() or "未命名笔记"
+    with get_conn() as conn:
+        doc = conn.execute("SELECT id FROM documents WHERE id = ?", (document_id,)).fetchone()
+        if not doc:
+            raise ValueError("Document not found")
+        conn.execute(
+            "INSERT INTO notes (id, document_id, title, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (note_id, document_id, clean_title, content, now, now),
+        )
+        if initial_citation:
+            cit_id = str(uuid.uuid4())
+            meta = initial_citation.get("quote_meta")
+            meta_json = json.dumps(meta, ensure_ascii=False) if meta is not None else None
+            conn.execute(
+                """
+                INSERT INTO note_citations
+                    (id, note_id, document_id, node_id, message_id, source_kind, quote_text, quote_meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cit_id,
+                    note_id,
+                    document_id,
+                    initial_citation.get("node_id"),
+                    initial_citation.get("message_id"),
+                    initial_citation["source_kind"],
+                    initial_citation["quote_text"],
+                    meta_json,
+                    now,
+                ),
+            )
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, document_id))
+        note = _get_note_with_citations_conn(conn, note_id)
+    assert note is not None
+    return note
+
+
+def update_note(note_id: str, title: Optional[str] = None, content: Optional[str] = None) -> Optional[dict[str, Any]]:
+    now = utc_now()
+    with get_conn() as conn:
+        row = conn.execute("SELECT document_id FROM notes WHERE id = ?", (note_id,)).fetchone()
+        if not row:
+            return None
+        if title is not None:
+            conn.execute("UPDATE notes SET title = ?, updated_at = ? WHERE id = ?", (title.strip() or "未命名笔记", now, note_id))
+        if content is not None:
+            conn.execute("UPDATE notes SET content = ?, updated_at = ? WHERE id = ?", (content, now, note_id))
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, row["document_id"]))
+        return _get_note_with_citations_conn(conn, note_id)
+
+
+def delete_note(note_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT document_id FROM notes WHERE id = ?", (note_id,)).fetchone()
+        if not row:
+            return False
+        conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (utc_now(), row["document_id"]))
+        return True
+
+
+def add_citation_to_note(
+    note_id: str,
+    source_kind: str,
+    quote_text: str,
+    node_id: Optional[str] = None,
+    message_id: Optional[str] = None,
+    quote_meta: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    cit_id = str(uuid.uuid4())
+    now = utc_now()
+    meta_json = json.dumps(quote_meta, ensure_ascii=False) if quote_meta is not None else None
+    with get_conn() as conn:
+        row = conn.execute("SELECT document_id FROM notes WHERE id = ?", (note_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            """
+            INSERT INTO note_citations
+                (id, note_id, document_id, node_id, message_id, source_kind, quote_text, quote_meta_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (cit_id, note_id, row["document_id"], node_id, message_id, source_kind, quote_text, meta_json, now),
+        )
+        conn.execute("UPDATE notes SET updated_at = ? WHERE id = ?", (now, note_id))
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, row["document_id"]))
+        return _get_note_with_citations_conn(conn, note_id)
+
+
+def delete_citation(citation_id: str) -> Optional[dict[str, Any]]:
+    now = utc_now()
+    with get_conn() as conn:
+        row = conn.execute("SELECT note_id, document_id FROM note_citations WHERE id = ?", (citation_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM note_citations WHERE id = ?", (citation_id,))
+        conn.execute("UPDATE notes SET updated_at = ? WHERE id = ?", (now, row["note_id"]))
+        conn.execute("UPDATE documents SET updated_at = ? WHERE id = ?", (now, row["document_id"]))
+        return _get_note_with_citations_conn(conn, row["note_id"])

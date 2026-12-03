@@ -576,4 +576,43 @@ def export_document_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
 
         render_branch(root_node["id"])
 
+    # 4. Annotated Notes (if any exist for this document)
+    notes: list[dict[str, Any]] = doc.get("notes", [])
+    if notes:
+        lines.append("## Annotated Notes" if is_en else "## 标注笔记")
+        lines.append("")
+        node_by_id = {n["id"]: n for n in nodes}
+        for idx, note in enumerate(notes, start=1):
+            note_title = (note.get("title") or ("Untitled Note" if is_en else "未命名笔记")).strip()
+            lines.append(f"### {idx}. {note_title}")
+            lines.append("")
+            cits = note.get("citations", [])
+            if cits:
+                for c_idx, cit in enumerate(cits, start=1):
+                    meta = cit.get("quote_meta") or {}
+                    if cit.get("source_kind") == "pdf":
+                        page = meta.get("page")
+                        src = (f"PDF p.{page}" if page else "PDF") if is_en else (f"PDF 第 {page} 页" if page else "PDF 原文")
+                    else:
+                        nid = cit.get("node_id")
+                        bnum = node_num.get(nid or "")
+                        if bnum:
+                            nd = node_by_id.get(nid or "", {})
+                            d_lvl = nd.get("depth", 1)
+                            src = f"Branch {bnum} [L{d_lvl}]" if is_en else f"分支 {bnum} [L{d_lvl}]"
+                        else:
+                            src = "Root Conversation" if is_en else "主对话"
+                    lines.append(
+                        f"> **Citation {c_idx}** (`{src}`):" if is_en else f"> **引用 {c_idx}**（`{src}`）："
+                    )
+                    lines.append(">")
+                    lines.append(_quote_block(cit.get("quote_text", "")))
+                    lines.append("")
+            body = (note.get("content") or "").strip()
+            if body:
+                lines.append(body)
+                lines.append("")
+            lines.append("---")
+            lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"

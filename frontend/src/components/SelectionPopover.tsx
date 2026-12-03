@@ -1,38 +1,49 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CornerDownRight, X } from 'lucide-react';
+import { CornerDownRight, Plus, StickyNote, X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { PendingBranchSelection } from '../types';
+import type { DocumentNote, PendingBranchSelection } from '../types';
 
 interface SelectionPopoverProps {
   selection: PendingBranchSelection;
-  onSubmit: (question: string) => void;
+  notes: DocumentNote[];
+  onSubmitBranch: (question: string) => void;
+  onCreateNote: (title: string) => void;
+  onAppendToNote: (noteId: string) => void;
   onCancel: () => void;
 }
 
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   selection,
-  onSubmit,
+  notes,
+  onSubmitBranch,
+  onCreateNote,
+  onAppendToNote,
   onCancel,
 }) => {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
+  const [mode, setMode] = useState<'pill' | 'branch' | 'note'>('pill');
   const [question, setQuestion] = useState('');
+  const [newNoteTitle, setNewNoteTitle] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setExpanded(false);
+    setMode('pill');
     setQuestion('');
+    setNewNoteTitle('');
   }, [selection]);
 
   useEffect(() => {
-    if (expanded) {
+    if (mode === 'branch') {
       inputRef.current?.focus();
+    } else if (mode === 'note') {
+      noteInputRef.current?.focus();
     }
-  }, [expanded]);
+  }, [mode]);
 
   useEffect(() => {
-    if (expanded) return;
+    if (mode !== 'pill') return;
     const handleSelectionChange = () => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.toString().trim()) {
@@ -48,10 +59,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       document.removeEventListener('selectionchange', handleSelectionChange);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [expanded, onCancel]);
+  }, [mode, onCancel]);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (mode === 'pill') return;
     const handleClickOutside = (e: MouseEvent) => {
       if (popRef.current && !popRef.current.contains(e.target as Node)) {
         onCancel();
@@ -69,41 +80,147 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       window.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [expanded, onCancel]);
+  }, [mode, onCancel]);
 
-  const handleConfirm = () => {
+  const handleConfirmBranch = () => {
     const q = question.trim();
     if (!q) return;
-    onSubmit(q);
+    onSubmitBranch(q);
   };
 
-  if (!expanded) {
-    const pillLeft = Math.min(Math.max(84, selection.anchorX), window.innerWidth - 84);
+  const handleConfirmNewNote = () => {
+    onCreateNote(newNoteTitle.trim());
+  };
+
+  if (mode === 'pill') {
+    const pillLeft = Math.min(Math.max(132, selection.anchorX), window.innerWidth - 132);
     const pillTop = Math.max(60, selection.anchorY - 10);
 
     return (
       <div ref={popRef} className="selection-pill-wrap" style={{ left: pillLeft, top: pillTop }}>
-        <button
-          type="button"
-          className="selection-pill-btn"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            setExpanded(true);
-          }}
-          title={t.pillTitle}
-        >
-          <CornerDownRight size={13} />
-          <span>{t.pillBtn}</span>
-        </button>
+        <div className="selection-pill-group">
+          <button
+            type="button"
+            className="selection-pill-btn"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMode('branch');
+            }}
+            title={t.pillTitle}
+          >
+            <CornerDownRight size={13} />
+            <span>{t.pillBtn}</span>
+          </button>
+          <span className="selection-pill-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="selection-pill-btn note-action"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMode('note');
+            }}
+            title={t.pillNoteTitle}
+          >
+            <StickyNote size={13} />
+            <span>{t.pillNoteBtn}</span>
+          </button>
+        </div>
       </div>
     );
   }
 
-  const dialogLeft = Math.min(Math.max(12, selection.anchorX - 170), window.innerWidth - 356);
+  const dialogLeft = Math.min(Math.max(12, selection.anchorX - 175), window.innerWidth - 368);
+
+  if (mode === 'note') {
+    const estimatedHeight = notes.length > 0 ? Math.min(340, 185 + notes.length * 40) : 175;
+    const preferAbove = selection.anchorY > estimatedHeight + 68;
+    const dialogTop = preferAbove
+      ? Math.max(60, selection.anchorY - estimatedHeight - 10)
+      : Math.min(window.innerHeight - estimatedHeight - 16, Math.max(60, selection.anchorY + 28));
+
+    return (
+      <div ref={popRef} className="selection-popover selection-note-popover" style={{ left: dialogLeft, top: dialogTop }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: '#065f46',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <StickyNote size={14} style={{ color: '#059669' }} />
+            {t.notePickHeader}
+          </span>
+          <button className="btn btn-icon btn-ghost" style={{ width: 22, height: 22 }} onClick={onCancel}>
+            <X size={13} />
+          </button>
+        </div>
+
+        <div className="selection-popover-quote note-mode">“{selection.quoteText}”</div>
+
+        <div className="note-create-row">
+          <input
+            ref={noteInputRef}
+            type="text"
+            className="text-input"
+            style={{ height: 32, padding: '0 9px', fontSize: 12.5 }}
+            placeholder={t.noteNewPlaceholder}
+            value={newNoteTitle}
+            onChange={(e) => setNewNoteTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleConfirmNewNote();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-emerald"
+            style={{ height: 32, padding: '0 10px', fontSize: 12, flexShrink: 0 }}
+            onClick={handleConfirmNewNote}
+          >
+            <Plus size={13} />
+            {t.noteNewCreateBtn}
+          </button>
+        </div>
+
+        {notes.length > 0 && (
+          <div className="note-existing-section">
+            <div className="note-existing-label">{t.noteExistingLabel}</div>
+            <div className="note-existing-list">
+              {notes.map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  className="note-existing-item"
+                  onClick={() => onAppendToNote(n.id)}
+                >
+                  <StickyNote size={13} style={{ color: '#059669', flexShrink: 0 }} />
+                  <span className="note-existing-title" title={n.title}>
+                    {n.title}
+                  </span>
+                  <span className="note-existing-meta">{t.noteCitationCount(n.citations.length)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const preferAbove = selection.anchorY > 250;
   const dialogTop = preferAbove
     ? Math.max(60, selection.anchorY - 205)
@@ -144,7 +261,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            handleConfirm();
+            handleConfirmBranch();
           }
         }}
       />
@@ -155,7 +272,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
           className="btn btn-primary"
           style={{ height: 28, fontSize: 12 }}
           disabled={!question.trim()}
-          onClick={handleConfirm}
+          onClick={handleConfirmBranch}
         >
           {t.popSubmit}
         </button>

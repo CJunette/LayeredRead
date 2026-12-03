@@ -7,14 +7,17 @@ import type {
   AuthStatus,
   DocumentFull,
   DocumentSummary,
+  NoteCitation,
   PendingBranchSelection,
   TreeNode,
 } from './types';
-import { ChatWindow } from './components/ChatWindow';
+import { ChatWindow, type JumpToMessageTarget } from './components/ChatWindow';
 import { DocumentPane } from './components/DocumentPane';
 import { ExpansionWorkspace } from './components/ExpansionWorkspace';
 import { ExportMarkdownModal } from './components/ExportMarkdownModal';
+import type { NoteCitationWithTitle } from './components/MarkdownContent';
 import { NewDocumentModal } from './components/NewDocumentModal';
+import { NoteFloatingWindow } from './components/NoteFloatingWindow';
 import { SelectionPopover } from './components/SelectionPopover';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
@@ -35,6 +38,12 @@ export default function App() {
   const [focusSeq, setFocusSeq] = useState(0);
   const [maximizedNodeId, setMaximizedNodeId] = useState<string | null>(null);
   const [jumpToPage, setJumpToPage] = useState<{ page: number; seq: number } | null>(null);
+  const [jumpToMessage, setJumpToMessage] = useState<JumpToMessageTarget | null>(null);
+
+  // Floating annotated notes state (scoped per paper)
+  const [noteWindowOpen, setNoteWindowOpen] = useState(false);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [activeCitationId, setActiveCitationId] = useState<string | null>(null);
 
   // Per-node streaming state & abort controllers
   const [streamingByNode, setStreamingByNode] = useState<Record<string, string | null>>({});
@@ -67,6 +76,10 @@ export default function App() {
     setPendingSelection(null);
     setFocusedNodeId(null);
     setMaximizedNodeId(null);
+    setNoteWindowOpen(false);
+    setActiveNoteId(null);
+    setActiveCitationId(null);
+    setJumpToMessage(null);
   }, []);
 
   const handleToggleMaximize = useCallback((nodeId: string) => {
@@ -157,6 +170,20 @@ export default function App() {
     if (!currentDoc) return [];
     return currentDoc.nodes.filter((n) => n.source_kind === 'pdf');
   }, [currentDoc]);
+
+  const docNotes = useMemo(() => currentDoc?.notes || [], [currentDoc]);
+
+  const pdfNoteCitations = useMemo<NoteCitationWithTitle[]>(() => {
+    const list: NoteCitationWithTitle[] = [];
+    for (const note of docNotes) {
+      for (const cit of note.citations) {
+        if (cit.source_kind === 'pdf') {
+          list.push({ ...cit, noteTitle: note.title });
+        }
+      }
+    }
+    return list;
+  }, [docNotes]);
 
   const focusNode = useCallback((nodeId: string) => {
     setFocusedNodeId(nodeId);
@@ -313,6 +340,10 @@ export default function App() {
       setShowNewModal(false);
       setCurrentDoc(doc);
       setFocusedNodeId(null);
+      setMaximizedNodeId(null);
+      setNoteWindowOpen(false);
+      setActiveNoteId(null);
+      setActiveCitationId(null);
       await refreshDocumentsList();
       if (autoRead) {
         const root = doc.nodes.find((n) => n.parent_id === null);
@@ -427,6 +458,164 @@ export default function App() {
     [currentDoc, focusNode, handleToggleNodeOpen]
   );
 
+  // ---------- Annotated Notes & Citations Handlers ----------
+
+  const handleCreateNoteWithSelection = useCallback(
+    async (title: string) => {
+      if (!currentDoc || !pendingSelection) return;
+      const sel = pendingSelection;
+      setPendingSelection(null);
+      window.getSelection()?.removeAllRanges();
+
+      const created = await api.createNote(currentDoc.id, {
+        title,
+        content: '',
+        initial_citation: {
+          source_kind: sel.sourceKind,
+          node_id: sel.sourceKind === 'message' ? sel.parentNodeId : null,
+          message_id: sel.parentMessageId || null,
+          quote_text: sel.quoteText,
+          quote_meta: sel.quoteMeta,
+        },
+      });
+      setCurrentDoc((doc) => {
+        if (!doc || doc.id !== currentDoc.id) return doc;
+        return { ...doc, notes: [created, ...(doc.notes || [])] };
+      });
+      setActiveNoteId(created.id);
+      setActiveCitationId(created.citations[0]?.id ?? null);
+      setNoteWindowOpen(true);
+    },
+    [currentDoc, pendingSelection]
+  );
+
+  const handleAppendToNote = useCallback(
+    async (noteId: string) => {
+      if (!currentDoc || !pendingSelection) return;
+      const sel = pendingSelection;
+      setPendingSelection(null);
+      window.getSelection()?.removeAllRanges();
+
+      const updated = await api.addCitation(noteId, {
+        source_kind: sel.sourceKind,
+        node_id: sel.sourceKind === 'message' ? sel.parentNodeId : null,
+        message_id: sel.parentMessageId || null,
+        quote_text: sel.quoteText,
+        quote_meta: sel.quoteMeta,
+      });
+      setCurrentDoc((doc) => {
+        if (!doc || doc.id !== currentDoc.id) return doc;
+        return {
+          ...doc,
+          notes: (doc.notes || []).map((n) => (n.id === updated.id ? updated : n)),
+        };
+      });
+      setActiveNoteId(updated.id);
+      setActiveCitationId(updated.citations[updated.citations.length - 1]?.id ?? null);
+      setNoteWindowOpen(true);
+    },
+    [currentDoc, pendingSelection]
+  );
+
+  const handleCreateBlankNote = useCallback(async () => {
+    if (!currentDoc) return;
+    const created = await api.createNote(currentDoc.id, {
+      title: t.noteUntitled,
+      content: '',
+    });
+    setCurrentDoc((doc) => {
+      if (!doc || doc.id !== currentDoc.id) return doc;
+      return { ...doc, notes: [created, ...(doc.notes || [])] };
+    });
+    setActiveNoteId(created.id);
+    setNoteWindowOpen(true);
+  }, [currentDoc, t.noteUntitled]);
+
+  const handleUpdateNote = useCallback(
+    async (noteId: string, payload: { title?: string; content?: string }) => {
+      const updated = await api.updateNote(noteId, payload);
+      setCurrentDoc((doc) => {
+        if (!doc) return doc;
+        return {
+          ...doc,
+          notes: (doc.notes || []).map((n) => (n.id === updated.id ? updated : n)),
+        };
+      });
+    },
+    []
+  );
+
+  const handleDeleteNote = useCallback(async (noteId: string) => {
+    await api.deleteNote(noteId);
+    setCurrentDoc((doc) => {
+      if (!doc) return doc;
+      const nextNotes = (doc.notes || []).filter((n) => n.id !== noteId);
+      setActiveNoteId((prev) => (prev === noteId ? nextNotes[0]?.id ?? null : prev));
+      return { ...doc, notes: nextNotes };
+    });
+  }, []);
+
+  const handleDeleteCitation = useCallback(async (citationId: string) => {
+    const updated = await api.deleteCitation(citationId);
+    setCurrentDoc((doc) => {
+      if (!doc) return doc;
+      return {
+        ...doc,
+        notes: (doc.notes || []).map((n) => (n.id === updated.id ? updated : n)),
+      };
+    });
+    setActiveCitationId((prev) => (prev === citationId ? null : prev));
+  }, []);
+
+  const handleOpenNoteFromHighlight = useCallback((noteId: string, citationId: string) => {
+    setActiveNoteId(noteId);
+    setActiveCitationId(citationId);
+    setNoteWindowOpen(true);
+  }, []);
+
+  const handleJumpToCitation = useCallback(
+    (cit: NoteCitation) => {
+      setActiveCitationId(cit.id);
+      if (cit.source_kind === 'pdf') {
+        setMaximizedNodeId(null);
+        const page = cit.quote_meta?.page || 1;
+        setJumpToPage((prev) => ({ page, seq: (prev?.seq || 0) + 1 }));
+        return;
+      }
+      if (cit.source_kind === 'message' && cit.node_id && currentDoc) {
+        const targetNode = currentDoc.nodes.find((n) => n.id === cit.node_id);
+        if (targetNode) {
+          if (targetNode.depth > 0) {
+            if (!targetNode.is_open) {
+              handleToggleNodeOpen(targetNode.id, true);
+            }
+            setMaximizedNodeId((prev) => (prev && prev !== targetNode.id ? null : prev));
+            focusNode(targetNode.id);
+          } else {
+            setMaximizedNodeId((prev) => (prev && prev !== targetNode.id ? null : prev));
+          }
+          setJumpToMessage((prev) => ({
+            nodeId: targetNode.id,
+            messageId: cit.message_id || '',
+            citationId: cit.id,
+            seq: (prev?.seq || 0) + 1,
+          }));
+        }
+      }
+    },
+    [currentDoc, focusNode, handleToggleNodeOpen]
+  );
+
+  const handleToggleNotesWindow = useCallback(() => {
+    setNoteWindowOpen((prev) => {
+      const next = !prev;
+      if (next && !activeNoteId && docNotes.length > 0) {
+        setActiveNoteId(docNotes[0].id);
+      }
+      return next;
+    });
+  }, [activeNoteId, docNotes]);
+
   const handleExportMarkdown = useCallback(() => {
     if (!currentDoc) return;
     setShowExportModal(true);
@@ -449,11 +638,14 @@ export default function App() {
         currentDocId={currentDoc?.id || null}
         authStatus={authStatus}
         currentModel={settings.gemini_model}
+        notesCount={docNotes.length}
+        notesOpen={noteWindowOpen}
         onChangeModel={handleChangeModel}
         onSelectDoc={loadDocument}
         onDeleteDoc={handleDeleteDocument}
         onOpenNewDoc={() => setShowNewModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
+        onToggleNotes={handleToggleNotesWindow}
         onExportMarkdown={handleExportMarkdown}
       />
 
@@ -489,7 +681,9 @@ export default function App() {
             <DocumentPane
               document={currentDoc}
               pdfBranches={pdfBranches}
+              pdfNoteCitations={pdfNoteCitations}
               focusedNodeId={focusedNodeId}
+              activeCitationId={activeCitationId}
               jumpToPage={jumpToPage}
               onSelectPdfText={(sel) =>
                 setPendingSelection({
@@ -498,6 +692,7 @@ export default function App() {
                 })
               }
               onClickBranch={handleOpenAndFocusBranch}
+              onClickNoteCitation={handleOpenNoteFromHighlight}
             />
           </div>
 
@@ -541,7 +736,10 @@ export default function App() {
               <ChatWindow
                 node={rootNode}
                 allNodes={currentDoc.nodes}
+                allNotes={docNotes}
                 focusedNodeId={focusedNodeId}
+                activeCitationId={activeCitationId}
+                jumpToMessage={jumpToMessage}
                 streamingText={streamingByNode[rootNode.id] ?? null}
                 errorText={errorByNode[rootNode.id] ?? null}
                 placeholder={t.rootChatPlaceholder}
@@ -559,6 +757,7 @@ export default function App() {
                 onStopStream={handleStopStream}
                 onSelectMessageText={setPendingSelection}
                 onClickBranch={handleOpenAndFocusBranch}
+                onClickNoteCitation={handleOpenNoteFromHighlight}
               />
             </div>
           </section>
@@ -577,8 +776,11 @@ export default function App() {
             <ExpansionWorkspace
               rootNode={rootNode}
               allNodes={currentDoc.nodes}
+              allNotes={docNotes}
               focusedNodeId={focusedNodeId}
               focusSeq={focusSeq}
+              activeCitationId={activeCitationId}
+              jumpToMessage={jumpToMessage}
               maximizedNodeId={maximizedNodeId}
               streamingByNode={streamingByNode}
               errorByNode={errorByNode}
@@ -591,6 +793,7 @@ export default function App() {
               onEditMessage={handleEditMessage}
               onStopStream={handleStopStream}
               onSelectMessageText={setPendingSelection}
+              onClickNoteCitation={handleOpenNoteFromHighlight}
               onJumpToPdfPage={(page) => setJumpToPage((prev) => ({ page, seq: (prev?.seq || 0) + 1 }))}
             />
           </div>
@@ -600,8 +803,27 @@ export default function App() {
       {pendingSelection && (
         <SelectionPopover
           selection={pendingSelection}
-          onSubmit={handleConfirmBranchSelection}
+          notes={docNotes}
+          onSubmitBranch={handleConfirmBranchSelection}
+          onCreateNote={handleCreateNoteWithSelection}
+          onAppendToNote={handleAppendToNote}
           onCancel={() => setPendingSelection(null)}
+        />
+      )}
+
+      {noteWindowOpen && currentDoc && (
+        <NoteFloatingWindow
+          notes={docNotes}
+          activeNoteId={activeNoteId}
+          allNodes={currentDoc.nodes}
+          activeCitationId={activeCitationId}
+          onSelectNote={setActiveNoteId}
+          onCreateBlankNote={handleCreateBlankNote}
+          onUpdateNote={handleUpdateNote}
+          onDeleteNote={handleDeleteNote}
+          onDeleteCitation={handleDeleteCitation}
+          onJumpToCitation={handleJumpToCitation}
+          onClose={() => setNoteWindowOpen(false)}
         />
       )}
 

@@ -5,7 +5,7 @@ import { ExternalLink, FileText, Globe, ZoomIn, ZoomOut } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import type { DocumentFull, PdfRect, PendingBranchSelection, TreeNode } from '../types';
-import { MarkdownContent } from './MarkdownContent';
+import { MarkdownContent, type NoteCitationWithTitle } from './MarkdownContent';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -14,9 +14,12 @@ interface PdfPageViewProps {
   pageNumber: number;
   scale: number;
   highlights: TreeNode[];
+  noteCitations: NoteCitationWithTitle[];
   focusedNodeId: string | null;
+  activeCitationId: string | null;
   onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
   onClickBranch: (nodeId: string) => void;
+  onClickNoteCitation: (noteId: string, citationId: string) => void;
   registerPageRef: (page: number, el: HTMLDivElement | null) => void;
 }
 
@@ -25,9 +28,12 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
   pageNumber,
   scale,
   highlights,
+  noteCitations,
   focusedNodeId,
+  activeCitationId,
   onSelectPdfText,
   onClickBranch,
+  onClickNoteCitation,
   registerPageRef,
 }) => {
   const { t } = useI18n();
@@ -165,6 +171,25 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
             />
           ))
         )}
+        {noteCitations.map((cit) =>
+          (cit.quote_meta?.rects || []).map((rect, idx) => (
+            <div
+              key={`cit-${cit.id}-${idx}`}
+              className={`pdf-highlight-rect note-cit ${activeCitationId === cit.id ? 'focused' : ''}`}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.w * 100}%`,
+                height: `${rect.h * 100}%`,
+              }}
+              title={t.noteHighlightTip(cit.noteTitle)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickNoteCitation(cit.note_id, cit.id);
+              }}
+            />
+          ))
+        )}
       </div>
     </div>
   );
@@ -173,19 +198,25 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
 interface DocumentPaneProps {
   document: DocumentFull;
   pdfBranches: TreeNode[];
+  pdfNoteCitations: NoteCitationWithTitle[];
   focusedNodeId: string | null;
+  activeCitationId: string | null;
   jumpToPage: { page: number; seq: number } | null;
   onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
   onClickBranch: (nodeId: string) => void;
+  onClickNoteCitation: (noteId: string, citationId: string) => void;
 }
 
 export const DocumentPane: React.FC<DocumentPaneProps> = ({
   document,
   pdfBranches,
+  pdfNoteCitations,
   focusedNodeId,
+  activeCitationId,
   jumpToPage,
   onSelectPdfText,
   onClickBranch,
+  onClickNoteCitation,
 }) => {
   const { t } = useI18n();
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -266,6 +297,19 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
     }
     return map;
   }, [pdfBranches]);
+
+  const noteCitationsByPage = useMemo(() => {
+    const map = new Map<number, NoteCitationWithTitle[]>();
+    for (const cit of pdfNoteCitations) {
+      const page = cit.quote_meta?.page;
+      if (page) {
+        const list = map.get(page) || [];
+        list.push(cit);
+        map.set(page, list);
+      }
+    }
+    return map;
+  }, [pdfNoteCitations]);
 
   return (
     <section className="pane doc-pane">
@@ -368,9 +412,12 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                       pageNumber={pageNum}
                       scale={scale}
                       highlights={highlightsByPage.get(pageNum) || []}
+                      noteCitations={noteCitationsByPage.get(pageNum) || []}
                       focusedNodeId={focusedNodeId}
+                      activeCitationId={activeCitationId}
                       onSelectPdfText={onSelectPdfText}
                       onClickBranch={onClickBranch}
+                      onClickNoteCitation={onClickNoteCitation}
                       registerPageRef={registerPageRef}
                     />
                   ))}

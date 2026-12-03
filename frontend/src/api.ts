@@ -1,4 +1,21 @@
-import type { AppSettings, AuthStatus, ChatMessage, DocumentFull, DocumentSummary, QuoteMeta, TreeNode } from './types';
+import type {
+  AppSettings,
+  AuthStatus,
+  ChatMessage,
+  DocumentFull,
+  DocumentNote,
+  DocumentSummary,
+  QuoteMeta,
+  TreeNode,
+} from './types';
+
+export interface CitationPayload {
+  source_kind: 'message' | 'pdf';
+  node_id?: string | null;
+  message_id?: string | null;
+  quote_text: string;
+  quote_meta?: QuoteMeta;
+}
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -87,6 +104,40 @@ export const api = {
 
   deleteNode: (nodeId: string) =>
     jsonFetch<{ deleted: boolean }>(`/api/nodes/${nodeId}`, { method: 'DELETE' }),
+
+  createNote: (
+    docId: string,
+    payload: {
+      title?: string;
+      content?: string;
+      initial_citation?: CitationPayload;
+    }
+  ) =>
+    jsonFetch<DocumentNote>(`/api/documents/${docId}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateNote: (noteId: string, payload: { title?: string; content?: string }) =>
+    jsonFetch<DocumentNote>(`/api/notes/${noteId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteNote: (noteId: string) =>
+    jsonFetch<{ deleted: boolean; id: string }>(`/api/notes/${noteId}`, { method: 'DELETE' }),
+
+  addCitation: (noteId: string, payload: CitationPayload) =>
+    jsonFetch<DocumentNote>(`/api/notes/${noteId}/citations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCitation: (citationId: string) =>
+    jsonFetch<DocumentNote>(`/api/citations/${citationId}`, { method: 'DELETE' }),
 
   pdfUrl: (docId: string) => `/api/documents/${docId}/pdf`,
 

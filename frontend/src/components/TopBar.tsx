@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, Cpu, Download, Languages, Plus, Settings, Trash2 } from 'lucide-react';
+import { BookOpen, Cpu, Download, Languages, Plus, Settings, StickyNote, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { AuthStatus, DocumentSummary } from '../types';
 
@@ -8,11 +8,14 @@ interface TopBarProps {
   currentDocId: string | null;
   authStatus: AuthStatus | null;
   currentModel: string;
+  notesCount: number;
+  notesOpen: boolean;
   onChangeModel: (modelSlug: string) => void;
   onSelectDoc: (id: string) => void;
   onDeleteDoc: (id: string) => void;
   onOpenNewDoc: () => void;
   onOpenSettings: () => void;
+  onToggleNotes: () => void;
   onExportMarkdown: () => void;
 }
 
@@ -21,11 +24,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   currentDocId,
   authStatus,
   currentModel,
+  notesCount,
+  notesOpen,
   onChangeModel,
   onSelectDoc,
   onDeleteDoc,
   onOpenNewDoc,
   onOpenSettings,
+  onToggleNotes,
   onExportMarkdown,
 }) => {
   const { lang, t, toggleLang } = useI18n();
@@ -118,6 +124,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button className="btn" onClick={onOpenSettings} title={t.promptsBtnTitle}>
           <Settings size={14} />
           {t.promptsBtn}
+        </button>
+
+        <button
+          className={`btn ${notesOpen ? 'btn-emerald-soft' : ''}`}
+          disabled={!currentDocId}
+          onClick={onToggleNotes}
+          title={t.notesBtnTitle}
+        >
+          <StickyNote size={14} style={notesOpen ? { color: '#059669' } : undefined} />
+          {t.notesBtn}
+          {notesCount > 0 && <span className="topbar-note-badge">{notesCount}</span>}
         </button>
 
         <button
