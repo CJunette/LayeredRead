@@ -109,6 +109,8 @@ export interface AppSettings {
 export interface GDriveStatus {
   configured: boolean;
   connected: boolean;
+  auth_mode?: 'rclone' | 'custom_oauth';
+  instant_login_ready?: boolean;
   account_email: string | null;
   folder_name: string;
   client_id_hint: string;

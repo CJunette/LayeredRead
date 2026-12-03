@@ -47,11 +47,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('message', onMsg);
   }, [refreshDrive]);
 
-  const openDriveLogin = () => {
+  const openDriveLogin = async () => {
     const w = 520;
     const h = 660;
     const left = Math.max(40, Math.round(window.screenX + (window.outerWidth - w) / 2));
     const top = Math.max(40, Math.round(window.screenY + (window.outerHeight - h) / 2));
+    if (gdriveStatus?.instant_login_ready) {
+      const popup = window.open(
+        'about:blank',
+        'layeredread_gdrive_oauth',
+        `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,status=no`
+      );
+      if (!popup) return;
+      try {
+        const { session_id, auth_url } = await api.startInstantGDriveLogin();
+        popup.location.href = auth_url;
+        const poll = setInterval(async () => {
+          try {
+            const st = await api.getInstantGDriveLoginStatus(session_id);
+            if (st.status === 'done' || st.status === 'error' || popup.closed) {
+              clearInterval(poll);
+              await refreshDrive();
+            }
+          } catch {
+            clearInterval(poll);
+          }
+        }, 800);
+      } catch {
+        popup.close();
+      }
+      return;
+    }
     window.open(
       api.gdriveLoginUrl(),
       'layeredread_gdrive_oauth',

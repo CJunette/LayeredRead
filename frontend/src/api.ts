@@ -184,6 +184,20 @@ export const api = {
   disconnectGDrive: () =>
     jsonFetch<GDriveStatus>('/api/gdrive/disconnect', { method: 'POST' }),
 
+  startInstantGDriveLogin: () =>
+    jsonFetch<{ session_id: string; auth_url: string }>('/api/gdrive/instant-login/start', {
+      method: 'POST',
+    }),
+
+  getInstantGDriveLoginStatus: (sessionId: string) =>
+    jsonFetch<{
+      status: 'idle' | 'waiting' | 'done' | 'error';
+      connected: boolean;
+      account_email: string | null;
+      folder_name: string;
+      error: string | null;
+    }>(`/api/gdrive/instant-login/status/${sessionId}`),
+
   gdriveLoginUrl: () => '/api/gdrive/login',
 
   exportToGDrive: (

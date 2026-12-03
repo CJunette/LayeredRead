@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import configparser
 import json
 import os
+import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -10,13 +15,18 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .config import DATA_DIR
+from .config import DATA_DIR, ROOT_DIR
 
 GDRIVE_AUTH_PATH = DATA_DIR / "gdrive_auth.json"
+RCLONE_CONF_PATH = DATA_DIR / "rclone.conf"
+RCLONE_TEMPLATE_PATH = DATA_DIR / "rclone_auth_done.html"
+PORTABLE_RCLONE_BIN = ROOT_DIR / ".tools" / "rclone" / "rclone"
+RCLONE_REMOTE_NAME = "layeredread_gdrive"
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+GOOGLE_DRIVE_ABOUT_URL = "https://www.googleapis.com/drive/v3/about"
 GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 GOOGLE_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 
@@ -25,13 +35,34 @@ GDRIVE_SCOPES = [
     "https://www.googleapis.com/auth/userinfo.email",
 ]
 
-# In-memory CSRF state store: state -> {redirect_uri, created_at}
+# In-memory CSRF state store for optional custom OAuth
 _PENDING_STATES: dict[str, dict[str, Any]] = {}
+
+# Active rclone 1-click authorize session
+_RCLONE_SESSION: dict[str, Any] = {
+    "id": None,
+    "proc": None,
+    "task": None,
+    "status": "idle",  # idle | waiting | done | error
+    "error": None,
+    "auth_url": None,
+}
+
+
+def find_rclone_binary() -> str | None:
+    if PORTABLE_RCLONE_BIN.exists() and os.access(PORTABLE_RCLONE_BIN, os.X_OK):
+        return str(PORTABLE_RCLONE_BIN)
+    return shutil.which("rclone")
 
 
 def _auth_path() -> Path:
     env_path = os.environ.get("GDRIVE_AUTH_PATH")
     return Path(env_path) if env_path else GDRIVE_AUTH_PATH
+
+
+def _rclone_conf_path() -> Path:
+    env_path = os.environ.get("RCLONE_CONF_PATH")
+    return Path(env_path) if env_path else RCLONE_CONF_PATH
 
 
 def _load_store() -> dict[str, Any]:
@@ -52,6 +83,69 @@ def _save_store(data: dict[str, Any]) -> None:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+def _has_rclone_token() -> bool:
+    conf = _rclone_conf_path()
+    if not conf.exists():
+        return False
+    cp = configparser.ConfigParser()
+    try:
+        cp.read(conf, encoding="utf-8")
+        return cp.has_section(RCLONE_REMOTE_NAME) and bool(cp.get(RCLONE_REMOTE_NAME, "token", fallback="").strip())
+    except Exception:
+        return False
+
+
+def _save_rclone_remote_token(token_json_str: str) -> None:
+    conf = _rclone_conf_path()
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    cp = configparser.ConfigParser()
+    if conf.exists():
+        try:
+            cp.read(conf, encoding="utf-8")
+        except Exception:
+            pass
+    if not cp.has_section(RCLONE_REMOTE_NAME):
+        cp.add_section(RCLONE_REMOTE_NAME)
+    cp.set(RCLONE_REMOTE_NAME, "type", "drive")
+    cp.set(RCLONE_REMOTE_NAME, "scope", "drive.file")
+    cp.set(RCLONE_REMOTE_NAME, "token", token_json_str.strip())
+    with conf.open("w", encoding="utf-8") as f:
+        cp.write(f)
+    try:
+        os.chmod(conf, 0o600)
+    except OSError:
+        pass
+
+
+def _clear_rclone_remote() -> None:
+    conf = _rclone_conf_path()
+    if conf.exists():
+        conf.unlink(missing_ok=True)
+
+
+def _ensure_rclone_success_template() -> Path:
+    RCLONE_TEMPLATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    html = """<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Google Drive 授权成功</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #f8fafc; color: #0f172a; }
+  .card { background: #fff; border: 1px solid #d1fae5; border-radius: 14px; padding: 26px 30px; max-width: 420px; text-align: center; box-shadow: 0 12px 32px rgba(15,23,42,0.08); }
+  h3 { margin: 0 0 8px; font-size: 17px; color: #047857; }
+  p { margin: 0; font-size: 13.5px; color: #475569; line-height: 1.6; }
+</style></head>
+<body>
+  <div class="card">
+    <h3>✅ Google Drive 登录授权成功</h3>
+    <p>已成功连接到 LayeredRead，文件正在自动保存。你可以关闭此页面并返回 LayeredRead。</p>
+  </div>
+  <script>setTimeout(function(){ try { window.close(); } catch(e) {} }, 1200);</script>
+</body>
+</html>"""
+    RCLONE_TEMPLATE_PATH.write_text(html, encoding="utf-8")
+    return RCLONE_TEMPLATE_PATH
 
 
 def _get_client_credentials(store: dict[str, Any]) -> tuple[str, str]:
@@ -100,15 +194,27 @@ def save_client_config(
 
 def get_gdrive_status(redirect_uri: str = "http://127.0.0.1:8000/api/gdrive/callback") -> dict[str, Any]:
     store = _load_store()
+    rclone_bin = find_rclone_binary()
+    rclone_connected = bool(rclone_bin and _has_rclone_token())
+
     client_id, client_secret = _get_client_credentials(store)
-    configured = bool(client_id and client_secret)
-    connected = bool(configured and (store.get("refresh_token") or store.get("access_token")))
+    custom_configured = bool(client_id and client_secret)
+    custom_connected = bool(custom_configured and (store.get("refresh_token") or store.get("access_token")))
+
+    # Instant 1-click Google web sign-in is ready whenever rclone is present OR custom OAuth is configured
+    configured = bool(rclone_bin or custom_configured)
+    connected = bool(rclone_connected or custom_connected)
+    auth_mode = "rclone" if rclone_connected else ("custom_oauth" if custom_connected else ("rclone" if rclone_bin else "custom_oauth"))
+
     client_id_hint = ""
     if client_id:
         client_id_hint = (client_id[:12] + "…" + client_id[-14:]) if len(client_id) > 30 else client_id
+
     return {
         "configured": configured,
         "connected": connected,
+        "auth_mode": auth_mode,
+        "instant_login_ready": bool(rclone_bin),
         "account_email": store.get("account_email") if connected else None,
         "folder_name": store.get("folder_name") or "LayeredRead",
         "client_id_hint": client_id_hint,
@@ -117,10 +223,283 @@ def get_gdrive_status(redirect_uri: str = "http://127.0.0.1:8000/api/gdrive/call
 
 
 def disconnect_gdrive() -> None:
+    _clear_rclone_remote()
     store = _load_store()
     for key in ("access_token", "refresh_token", "expires_at", "account_email", "folder_id"):
         store.pop(key, None)
     _save_store(store)
+
+
+# ---------- Mode 1 (Default): Instant 1-Click Google Web Sign-In via rclone ----------
+
+
+async def _stop_existing_rclone_session() -> None:
+    task = _RCLONE_SESSION.get("task")
+    proc = _RCLONE_SESSION.get("proc")
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
+    if proc and proc.returncode is None:
+        try:
+            proc.terminate()
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    _RCLONE_SESSION.update(
+        {"id": None, "proc": None, "task": None, "status": "idle", "error": None, "auth_url": None}
+    )
+
+
+async def _fetch_drive_account_email(access_token: str) -> str | None:
+    if not access_token:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                GOOGLE_DRIVE_ABOUT_URL,
+                headers={"Authorization": f"Bearer {access_token}"},
+                params={"fields": "user(emailAddress,displayName)"},
+            )
+            if resp.status_code == 200:
+                user = resp.json().get("user") or {}
+                return user.get("emailAddress") or user.get("displayName")
+    except Exception:
+        pass
+    return None
+
+
+async def _wait_for_rclone_authorize(session_id: str, proc: asyncio.subprocess.Process) -> None:
+    collected: list[str] = []
+    try:
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace")
+            collected.append(line)
+
+        await proc.wait()
+        full_output = "".join(collected)
+
+        # Extract JSON token block between ---> and <---
+        token_str: str | None = None
+        m = re.search(r"--->\s*(\{[\s\S]*?\})\s*<---", full_output)
+        if m:
+            token_str = m.group(1).strip()
+        else:
+            # Fallback: find JSON object containing access_token
+            for cand in re.findall(r"\{[^\n]*\"access_token\"[^\n]*\}", full_output):
+                try:
+                    json.loads(cand)
+                    token_str = cand
+                    break
+                except Exception:
+                    continue
+
+        if not token_str:
+            if _RCLONE_SESSION.get("id") == session_id:
+                _RCLONE_SESSION["status"] = "error"
+                _RCLONE_SESSION["error"] = "未完成 Google 授权或登录被取消，请重试"
+            return
+
+        token_obj = json.loads(token_str)
+        _save_rclone_remote_token(token_str)
+        email = await _fetch_drive_account_email(token_obj.get("access_token", ""))
+
+        store = _load_store()
+        store["account_email"] = email or "Google Drive"
+        if not store.get("folder_name"):
+            store["folder_name"] = "LayeredRead"
+        _save_store(store)
+
+        if _RCLONE_SESSION.get("id") == session_id:
+            _RCLONE_SESSION["status"] = "done"
+            _RCLONE_SESSION["error"] = None
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        if _RCLONE_SESSION.get("id") == session_id:
+            _RCLONE_SESSION["status"] = "error"
+            _RCLONE_SESSION["error"] = f"Google 登录处理失败：{exc}"
+
+
+async def start_instant_google_login() -> dict[str, Any]:
+    rclone_bin = find_rclone_binary()
+    if not rclone_bin:
+        raise ValueError("未检测到本地 rclone 组件，请改用自定义 OAuth 客户端配置")
+
+    await _stop_existing_rclone_session()
+    template_path = _ensure_rclone_success_template()
+
+    # Use least-privilege drive.file scope so LayeredRead can only access files it creates
+    blob = base64.b64encode(json.dumps({"scope": "drive.file"}).encode("utf-8")).decode("ascii").rstrip("=")
+    cmd = [
+        rclone_bin,
+        "authorize",
+        "drive",
+        blob,
+        "--auth-no-open-browser",
+        "--template",
+        str(template_path),
+    ]
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    assert proc.stdout is not None
+
+    auth_url: str | None = None
+    startup_lines: list[str] = []
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        try:
+            raw = await asyncio.wait_for(proc.stdout.readline(), timeout=max(0.2, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            break
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace")
+        startup_lines.append(line)
+        m = re.search(r"(http://127\.0\.0\.1:\d+/auth\?[^\s]+)", line)
+        if m:
+            auth_url = m.group(1)
+            break
+
+    if not auth_url:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        err_preview = "".join(startup_lines).strip()[:280]
+        raise ValueError(f"启动 Google 登录链接失败：{err_preview or '未知错误'}")
+
+    session_id = secrets.token_urlsafe(12)
+    task = asyncio.create_task(_wait_for_rclone_authorize(session_id, proc))
+    _RCLONE_SESSION.update(
+        {
+            "id": session_id,
+            "proc": proc,
+            "task": task,
+            "status": "waiting",
+            "error": None,
+            "auth_url": auth_url,
+        }
+    )
+    return {"session_id": session_id, "auth_url": auth_url}
+
+
+def get_instant_login_state(session_id: str) -> dict[str, Any]:
+    if _RCLONE_SESSION.get("id") != session_id:
+        # Even if session rotated, check if connected now
+        st = get_gdrive_status()
+        return {
+            "status": "done" if st["connected"] else "idle",
+            "connected": st["connected"],
+            "account_email": st["account_email"],
+            "folder_name": st["folder_name"],
+            "error": None,
+        }
+    st = get_gdrive_status()
+    return {
+        "status": _RCLONE_SESSION["status"],
+        "connected": st["connected"],
+        "account_email": st["account_email"],
+        "folder_name": st["folder_name"],
+        "error": _RCLONE_SESSION["error"],
+    }
+
+
+async def _upload_via_rclone(
+    filename: str,
+    markdown_content: str,
+    target_folder: str,
+) -> dict[str, Any]:
+    rclone_bin = find_rclone_binary()
+    if not rclone_bin:
+        raise ValueError("未找到 rclone 可执行文件")
+    conf = _rclone_conf_path()
+    remote_path = f"{RCLONE_REMOTE_NAME}:{target_folder}/{filename}"
+
+    # Check if file already existed so we can accurately report created vs updated
+    check_proc = await asyncio.create_subprocess_exec(
+        rclone_bin,
+        "lsjson",
+        "--config",
+        str(conf),
+        remote_path,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    check_out, _ = await check_proc.communicate()
+    existed = False
+    if check_proc.returncode == 0:
+        try:
+            items = json.loads(check_out.decode("utf-8", errors="replace") or "[]")
+            existed = bool(items)
+        except Exception:
+            existed = False
+
+    # Upload / overwrite via rclone rcat
+    rcat_proc = await asyncio.create_subprocess_exec(
+        rclone_bin,
+        "rcat",
+        "--config",
+        str(conf),
+        remote_path,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, rcat_err = await rcat_proc.communicate(input=markdown_content.encode("utf-8"))
+    if rcat_proc.returncode != 0:
+        err_text = rcat_err.decode("utf-8", errors="replace").strip()
+        if "invalid_grant" in err_text or "token expired" in err_text.lower():
+            disconnect_gdrive()
+            raise ValueError("Google Drive 授权已失效，请重新点击按钮完成 Google 网页登录")
+        raise ValueError(f"上传到 Google Drive 失败：{err_text[:280]}")
+
+    # Resolve Google Drive file ID so we can provide a direct clickable Drive link
+    file_id = ""
+    ls_proc = await asyncio.create_subprocess_exec(
+        rclone_bin,
+        "lsjson",
+        "--config",
+        str(conf),
+        remote_path,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    ls_out, _ = await ls_proc.communicate()
+    if ls_proc.returncode == 0:
+        try:
+            items = json.loads(ls_out.decode("utf-8", errors="replace") or "[]")
+            if items and isinstance(items, list):
+                file_id = str(items[0].get("ID") or "")
+        except Exception:
+            pass
+
+    store = _load_store()
+    web_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else "https://drive.google.com/drive/my-drive"
+    return {
+        "file_id": file_id,
+        "name": filename,
+        "web_view_link": web_link,
+        "folder_name": target_folder,
+        "account_email": store.get("account_email"),
+        "updated": existed,
+    }
+
+
+# ---------- Mode 2 (Optional Fallback): Custom Google Cloud OAuth 2.0 ----------
 
 
 def build_authorize_url(redirect_uri: str) -> str:
@@ -129,7 +508,6 @@ def build_authorize_url(redirect_uri: str) -> str:
     if not client_id or not client_secret:
         raise ValueError("尚未配置 Google Drive OAuth 客户端凭据（Client ID / Client Secret）")
 
-    # Prune stale pending states (> 15 min)
     now = time.time()
     for k in [k for k, v in _PENDING_STATES.items() if now - v["created_at"] > 900]:
         _PENDING_STATES.pop(k, None)
@@ -184,7 +562,6 @@ async def handle_oauth_callback(code: str, state: str) -> dict[str, Any]:
         refresh_token = tok.get("refresh_token") or store.get("refresh_token")
         expires_in = int(tok.get("expires_in", 3600))
 
-        # Fetch connected account email
         email: str | None = None
         info_resp = await client.get(
             GOOGLE_USERINFO_URL,
@@ -198,7 +575,6 @@ async def handle_oauth_callback(code: str, state: str) -> dict[str, Any]:
         store["refresh_token"] = refresh_token
     store["expires_at"] = time.time() + max(60, expires_in - 60)
     store["account_email"] = email or store.get("account_email")
-    # Clear cached folder_id in case the user switched to a different Google account
     store.pop("folder_id", None)
     if not store.get("folder_name"):
         store["folder_name"] = "LayeredRead"
@@ -237,7 +613,6 @@ async def _ensure_valid_access_token(client: httpx.AsyncClient) -> tuple[str, di
         },
     )
     if resp.status_code != 200:
-        # Refresh token revoked or expired — clear tokens so UI prompts fresh login
         disconnect_gdrive()
         raise ValueError("Google Drive 授权已失效，请重新登录 Google 账号")
 
@@ -277,7 +652,6 @@ async def _ensure_folder_id(
         if files:
             return files[0]["id"]
 
-    # Create folder in Drive root
     create = await client.post(
         GOOGLE_DRIVE_FILES_URL,
         headers={**headers, "Content-Type": "application/json"},
@@ -297,10 +671,17 @@ async def upload_markdown_to_gdrive(
     markdown_content: str,
     folder_name: str | None = None,
 ) -> dict[str, Any]:
-    """Upload (or update existing same-name) Markdown file in the user's Google Drive folder."""
+    """Upload (or update existing same-name) Markdown file to the user's Google Drive folder."""
+    store = _load_store()
+    target_folder = (folder_name or store.get("folder_name") or "LayeredRead").strip() or "LayeredRead"
+
+    # Prefer instant rclone token if connected
+    if find_rclone_binary() and _has_rclone_token():
+        return await _upload_via_rclone(filename, markdown_content, target_folder)
+
+    # Otherwise use custom OAuth token if connected
     async with httpx.AsyncClient(timeout=35.0) as client:
         token, store = await _ensure_valid_access_token(client)
-        target_folder = (folder_name or store.get("folder_name") or "LayeredRead").strip() or "LayeredRead"
         folder_id = await _ensure_folder_id(client, token, target_folder)
 
         headers = {"Authorization": f"Bearer {token}"}

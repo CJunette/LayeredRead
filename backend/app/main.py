@@ -538,6 +538,19 @@ def gdrive_disconnect_endpoint(request: Request):
     return gdrive.get_gdrive_status(redirect_uri=_gdrive_redirect_uri(request))
 
 
+@app.post("/api/gdrive/instant-login/start")
+async def gdrive_instant_login_start():
+    try:
+        return await gdrive.start_instant_google_login()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/gdrive/instant-login/status/{session_id}")
+def gdrive_instant_login_status(session_id: str):
+    return gdrive.get_instant_login_state(session_id)
+
+
 @app.get("/api/gdrive/login")
 def gdrive_login_endpoint(request: Request):
     try:

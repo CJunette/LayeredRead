@@ -58,6 +58,13 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
 
   const jsonFileRef = useRef<HTMLInputElement>(null);
   const autoUploadAfterLoginRef = useRef(false);
+  const loginPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (loginPollRef.current) clearInterval(loginPollRef.current);
+    };
+  }, []);
 
   const refreshDriveStatus = useCallback(async () => {
     try {
@@ -157,13 +164,93 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const openGoogleLoginPopup = (autoUpload: boolean) => {
+  const openGoogleLoginPopup = async (autoUpload: boolean, preferInstant = true) => {
     setDriveError(null);
     autoUploadAfterLoginRef.current = autoUpload;
+    if (loginPollRef.current) {
+      clearInterval(loginPollRef.current);
+      loginPollRef.current = null;
+    }
+
     const w = 520;
     const h = 660;
     const left = Math.max(40, Math.round(window.screenX + (window.outerWidth - w) / 2));
     const top = Math.max(40, Math.round(window.screenY + (window.outerHeight - h) / 2));
+
+    // Instant 1-click Google web login (no Google Cloud Console needed!)
+    if (preferInstant) {
+      // Open popup synchronously inside user click so browser never blocks it
+      const popup = window.open(
+        'about:blank',
+        'layeredread_gdrive_oauth',
+        `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,status=no`
+      );
+      if (!popup) {
+        autoUploadAfterLoginRef.current = false;
+        setDriveError(t.gdrivePopupBlocked);
+        return;
+      }
+      setDriveLoggingIn(true);
+      try {
+        const { session_id, auth_url } = await api.startInstantGDriveLogin();
+        popup.location.href = auth_url;
+
+        loginPollRef.current = setInterval(async () => {
+          try {
+            const st = await api.getInstantGDriveLoginStatus(session_id);
+            if (st.status === 'done' && st.connected) {
+              if (loginPollRef.current) clearInterval(loginPollRef.current);
+              loginPollRef.current = null;
+              setDriveLoggingIn(false);
+              setShowDriveSetup(false);
+              await refreshDriveStatus();
+              if (autoUploadAfterLoginRef.current) {
+                autoUploadAfterLoginRef.current = false;
+                performDriveUpload();
+              }
+            } else if (st.status === 'error') {
+              if (loginPollRef.current) clearInterval(loginPollRef.current);
+              loginPollRef.current = null;
+              setDriveLoggingIn(false);
+              autoUploadAfterLoginRef.current = false;
+              setDriveError(st.error || 'Google Drive sign-in failed');
+            } else if (popup.closed) {
+              // Give rclone 1.5s grace in case redirect just finished as popup closed
+              setTimeout(async () => {
+                try {
+                  const finalSt = await api.getInstantGDriveLoginStatus(session_id);
+                  if (loginPollRef.current) clearInterval(loginPollRef.current);
+                  loginPollRef.current = null;
+                  setDriveLoggingIn(false);
+                  if (finalSt.connected) {
+                    setShowDriveSetup(false);
+                    await refreshDriveStatus();
+                    if (autoUploadAfterLoginRef.current) {
+                      autoUploadAfterLoginRef.current = false;
+                      performDriveUpload();
+                    }
+                  } else {
+                    autoUploadAfterLoginRef.current = false;
+                  }
+                } catch {
+                  setDriveLoggingIn(false);
+                }
+              }, 1200);
+            }
+          } catch {
+            // transient poll error, retry next tick
+          }
+        }, 700);
+      } catch (err) {
+        popup.close();
+        setDriveLoggingIn(false);
+        autoUploadAfterLoginRef.current = false;
+        setDriveError(err instanceof Error ? err.message : 'Failed to start Google sign-in');
+      }
+      return;
+    }
+
+    // Fallback: custom Google Cloud OAuth 2.0 web login
     const popup = window.open(
       api.gdriveLoginUrl(),
       'layeredread_gdrive_oauth',
@@ -175,10 +262,10 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
       return;
     }
     setDriveLoggingIn(true);
-    // Fallback detector if user closes popup manually without completing sign-in
-    const poll = setInterval(() => {
+    loginPollRef.current = setInterval(() => {
       if (popup.closed) {
-        clearInterval(poll);
+        if (loginPollRef.current) clearInterval(loginPollRef.current);
+        loginPollRef.current = null;
         setDriveLoggingIn(false);
       }
     }, 500);
@@ -192,7 +279,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
       return;
     }
     if (!st.connected) {
-      openGoogleLoginPopup(true);
+      await openGoogleLoginPopup(true, Boolean(st.instant_login_ready));
       return;
     }
     await performDriveUpload();
@@ -214,7 +301,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
         if (!updated.configured) {
           setDriveError('请先填写 Client ID 与 Client Secret，或导入 client_secret.json');
         } else {
-          openGoogleLoginPopup(true);
+          openGoogleLoginPopup(true, false);
         }
       } else {
         setShowDriveSetup(false);
@@ -391,7 +478,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
                 type="button"
                 className="btn btn-ghost"
                 style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                onClick={() => openGoogleLoginPopup(false)}
+                onClick={() => openGoogleLoginPopup(false, Boolean(gdriveStatus?.instant_login_ready))}
               >
                 <RefreshCw size={11} />
                 {t.gdriveSwitchAccount}
