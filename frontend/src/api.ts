@@ -78,6 +78,41 @@ export const api = {
       body: JSON.stringify({ content, title: title || '' }),
     }),
 
+  importMarkdown: async (payload: {
+    readingMd: File;
+    notesMd?: File | null;
+    pdfFile?: File | null;
+    refetchSource?: boolean;
+  }): Promise<DocumentFull> => {
+    const form = new FormData();
+    form.append('reading_md', payload.readingMd);
+    if (payload.notesMd) form.append('notes_md', payload.notesMd);
+    if (payload.pdfFile) form.append('pdf_file', payload.pdfFile);
+    form.append('refetch_source', String(payload.refetchSource ?? true));
+    return jsonFetch<DocumentFull>('/api/documents/import-markdown', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  importNotesMarkdown: async (docId: string, notesMd: File): Promise<DocumentFull> => {
+    const form = new FormData();
+    form.append('notes_md', notesMd);
+    return jsonFetch<DocumentFull>(`/api/documents/${docId}/import-notes-markdown`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  attachPdf: async (docId: string, file: File): Promise<DocumentFull> => {
+    const form = new FormData();
+    form.append('file', file);
+    return jsonFetch<DocumentFull>(`/api/documents/${docId}/attach-pdf`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
   deleteDocument: (docId: string) =>
     jsonFetch<{ deleted: boolean }>(`/api/documents/${docId}`, { method: 'DELETE' }),
 

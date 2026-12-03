@@ -638,6 +638,24 @@ export default function App() {
     });
   }, [activeNoteId, docNotes]);
 
+  const handleAttachPdf = useCallback(
+    async (file: File) => {
+      if (!currentDoc) return;
+      const updated = await api.attachPdf(currentDoc.id, file);
+      setCurrentDoc(updated);
+      refreshDocumentsList().catch(() => {});
+    },
+    [currentDoc, refreshDocumentsList]
+  );
+
+  const handleNotesImported = useCallback((updatedDoc: DocumentFull) => {
+    setCurrentDoc(updatedDoc);
+    if (updatedDoc.notes.length > 0) {
+      setActiveNoteId(updatedDoc.notes[0].id);
+      setNoteWindowOpen(true);
+    }
+  }, []);
+
   const handleExportMarkdown = useCallback(() => {
     if (!currentDoc) return;
     setExportModalMode('reading');
@@ -721,6 +739,7 @@ export default function App() {
               }
               onClickBranch={handleOpenAndFocusBranch}
               onClickNoteCitation={handleOpenNoteFromHighlight}
+              onAttachPdf={handleAttachPdf}
             />
           </div>
 
@@ -855,8 +874,11 @@ export default function App() {
               ? settings.default_prompt_en
               : settings.default_prompt
           }
+          currentDocId={currentDoc?.id || null}
+          currentDocTitle={currentDoc?.title || null}
           onClose={() => setShowNewModal(false)}
           onCreated={handleDocumentCreated}
+          onNotesImported={handleNotesImported}
         />
       )}
 

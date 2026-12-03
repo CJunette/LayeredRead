@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { ExternalLink, FileText, Globe, ZoomIn, ZoomOut } from 'lucide-react';
+import { ExternalLink, FileText, FileUp, Globe, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import type { DocumentFull, PdfRect, PendingBranchSelection, TreeNode } from '../types';
@@ -205,6 +205,7 @@ interface DocumentPaneProps {
   onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
   onClickBranch: (nodeId: string) => void;
   onClickNoteCitation: (noteId: string, citationId: string) => void;
+  onAttachPdf?: (file: File) => Promise<void>;
 }
 
 export const DocumentPane: React.FC<DocumentPaneProps> = ({
@@ -217,6 +218,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
   onSelectPdfText,
   onClickBranch,
   onClickNoteCitation,
+  onAttachPdf,
 }) => {
   const { t } = useI18n();
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -224,6 +226,8 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
   const [scale, setScale] = useState<number>(1.15);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
+  const [attachingPdf, setAttachingPdf] = useState<boolean>(false);
+  const attachInputRef = useRef<HTMLInputElement>(null);
   const [webViewMode, setWebViewMode] = useState<'webpage' | 'extracted'>(
     document.source_url ? 'webpage' : 'extracted'
   );
@@ -242,9 +246,11 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
   );
 
   useEffect(() => {
-    if (document.source_type !== 'pdf') {
+    if (document.source_type !== 'pdf' || !document.pdf_filename) {
       setPdfDoc(null);
       setNumPages(0);
+      setLoadingPdf(false);
+      setPdfError(null);
       return;
     }
 
@@ -275,7 +281,7 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
       cancelled = true;
       loadingTask.destroy().catch(() => {});
     };
-  }, [document.id, document.source_type]);
+  }, [document.id, document.source_type, document.pdf_filename]);
 
   useEffect(() => {
     if (!jumpToPage) return;
@@ -396,34 +402,83 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
       ) : (
         <div className="doc-scroll">
           {document.source_type === 'pdf' ? (
-            <>
-              {loadingPdf && (
-                <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)', fontSize: 13 }}>
-                  {t.renderingPdf}
+            !document.pdf_filename ? (
+              <div className="empty-state" style={{ maxWidth: 380, margin: '40px auto' }}>
+                <div className="empty-icon">
+                  <FileUp size={24} />
                 </div>
-              )}
-              {pdfError && <div className="error-banner">{pdfError}</div>}
-              {pdfDoc && (
-                <div className="pdf-pages">
-                  {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
-                    <PdfPageView
-                      key={`${document.id}-p-${pageNum}`}
-                      pdfDoc={pdfDoc}
-                      pageNumber={pageNum}
-                      scale={scale}
-                      highlights={highlightsByPage.get(pageNum) || []}
-                      noteCitations={noteCitationsByPage.get(pageNum) || []}
-                      focusedNodeId={focusedNodeId}
-                      activeCitationId={activeCitationId}
-                      onSelectPdfText={onSelectPdfText}
-                      onClickBranch={onClickBranch}
-                      onClickNoteCitation={onClickNoteCitation}
-                      registerPageRef={registerPageRef}
+                <div style={{ fontWeight: 650, fontSize: 15, color: 'var(--text-main)' }}>
+                  {t.pdfMissingTitle}
+                </div>
+                <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--text-secondary)' }}>
+                  {t.pdfMissingDesc}
+                </div>
+                {onAttachPdf && (
+                  <>
+                    <input
+                      ref={attachInputRef}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!f) return;
+                        setAttachingPdf(true);
+                        setPdfError(null);
+                        try {
+                          await onAttachPdf(f);
+                        } catch (err) {
+                          setPdfError(err instanceof Error ? err.message : 'Attach PDF failed');
+                        } finally {
+                          setAttachingPdf(false);
+                        }
+                      }}
                     />
-                  ))}
-                </div>
-              )}
-            </>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ height: 36, padding: '0 16px', marginTop: 6 }}
+                      disabled={attachingPdf}
+                      onClick={() => attachInputRef.current?.click()}
+                    >
+                      {attachingPdf ? <Loader2 size={14} className="spin" /> : <FileUp size={14} />}
+                      {attachingPdf ? t.attachingPdfBtn : t.attachPdfBtn}
+                    </button>
+                  </>
+                )}
+                {pdfError && <div className="error-banner" style={{ width: '100%' }}>{pdfError}</div>}
+              </div>
+            ) : (
+              <>
+                {loadingPdf && (
+                  <div style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)', fontSize: 13 }}>
+                    {t.renderingPdf}
+                  </div>
+                )}
+                {pdfError && <div className="error-banner">{pdfError}</div>}
+                {pdfDoc && (
+                  <div className="pdf-pages">
+                    {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
+                      <PdfPageView
+                        key={`${document.id}-p-${pageNum}`}
+                        pdfDoc={pdfDoc}
+                        pageNumber={pageNum}
+                        scale={scale}
+                        highlights={highlightsByPage.get(pageNum) || []}
+                        noteCitations={noteCitationsByPage.get(pageNum) || []}
+                        focusedNodeId={focusedNodeId}
+                        activeCitationId={activeCitationId}
+                        onSelectPdfText={onSelectPdfText}
+                        onClickBranch={onClickBranch}
+                        onClickNoteCitation={onClickNoteCitation}
+                        registerPageRef={registerPageRef}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )
           ) : (
             <article className="web-article">
               {document.source_url && (

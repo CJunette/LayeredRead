@@ -489,6 +489,37 @@ def _get_note_with_citations_conn(conn: sqlite3.Connection, note_id: str) -> Opt
     return d
 
 
+def get_note_with_citations(note_id: str) -> Optional[dict[str, Any]]:
+    with get_conn() as conn:
+        return _get_note_with_citations_conn(conn, note_id)
+
+
+def attach_pdf_to_document(
+    doc_id: str,
+    pdf_filename: str,
+    extracted_text: str,
+    page_count: int,
+) -> Optional[dict[str, Any]]:
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute("SELECT id FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not existing:
+            return None
+        conn.execute(
+            """
+            UPDATE documents
+            SET source_type = 'pdf',
+                pdf_filename = ?,
+                extracted_text = ?,
+                page_count = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (pdf_filename, extracted_text, page_count, now, doc_id),
+        )
+    return get_document_full(doc_id)
+
+
 def create_note(
     document_id: str,
     title: str,

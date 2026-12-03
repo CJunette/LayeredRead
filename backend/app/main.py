@@ -2,11 +2,12 @@ import html as html_lib
 import json
 import logging
 import re
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -28,7 +29,18 @@ from .gemini_client import (
     resolve_effective_model,
     stream_gemini_response,
 )
-from .ingestion import ensure_cached_webpage, ingest_raw_text, ingest_url, save_uploaded_file
+from .importer import (
+    import_notes_into_document,
+    parse_reading_markdown,
+    restore_document_from_parsed,
+)
+from .ingestion import (
+    ensure_cached_webpage,
+    extract_pdf_text,
+    ingest_raw_text,
+    ingest_url,
+    save_uploaded_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +239,102 @@ async def create_from_text(body: RawTextIngestRequest):
         page_count=ingested["page_count"],
     )
     return doc
+
+
+@app.post("/api/documents/import-markdown")
+async def import_from_markdown(
+    reading_md: UploadFile = File(...),
+    notes_md: Optional[UploadFile] = File(None),
+    pdf_file: Optional[UploadFile] = File(None),
+    refetch_source: bool = Form(True),
+):
+    raw_reading = (await reading_md.read()).decode("utf-8", errors="replace")
+    if not raw_reading.strip():
+        raise HTTPException(status_code=400, detail="上传的 Markdown 文件内容为空")
+    try:
+        parsed = parse_reading_markdown(raw_reading)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    raw_notes: str | None = None
+    if notes_md is not None:
+        raw_notes = (await notes_md.read()).decode("utf-8", errors="replace").strip() or None
+
+    doc_id = str(uuid.uuid4())
+    extracted_text = ""
+    html_content: str | None = None
+    pdf_filename: str | None = None
+    page_count: int | None = None
+
+    if pdf_file is not None:
+        pdf_bytes = await pdf_file.read()
+        if pdf_bytes:
+            pdf_filename = f"{doc_id}.pdf"
+            pdf_path = PDF_DIR / pdf_filename
+            pdf_path.write_bytes(pdf_bytes)
+            extracted_text, page_count, _guessed = extract_pdf_text(pdf_path)
+    elif refetch_source and parsed.get("source_url"):
+        try:
+            ingested = await ingest_url(parsed["source_url"])
+            doc_id = ingested["doc_id"]
+            extracted_text = ingested["extracted_text"]
+            html_content = ingested["html_content"]
+            pdf_filename = ingested["pdf_filename"]
+            page_count = ingested["page_count"]
+        except Exception as exc:
+            logger.warning("Refetching source URL during MD restore failed (%s): %s", parsed["source_url"], exc)
+
+    try:
+        restored = restore_document_from_parsed(
+            parsed=parsed,
+            doc_id=doc_id,
+            extracted_text=extracted_text,
+            html_content=html_content,
+            pdf_filename=pdf_filename,
+            page_count=page_count,
+            notes_md=raw_notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return restored
+
+
+@app.post("/api/documents/{doc_id}/import-notes-markdown")
+async def import_notes_markdown_endpoint(doc_id: str, notes_md: UploadFile = File(...)):
+    raw_notes = (await notes_md.read()).decode("utf-8", errors="replace")
+    if not raw_notes.strip():
+        raise HTTPException(status_code=400, detail="上传的标注笔记 Markdown 为空")
+    try:
+        import_notes_into_document(doc_id, raw_notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    doc = db.get_document_full(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
+@app.post("/api/documents/{doc_id}/attach-pdf")
+async def attach_pdf_endpoint(doc_id: str, file: UploadFile = File(...)):
+    row = db.get_document_row(doc_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传的 PDF 文件为空")
+    pdf_filename = f"{doc_id}.pdf"
+    pdf_path = PDF_DIR / pdf_filename
+    pdf_path.write_bytes(content)
+    extracted_text, page_count, _guessed = extract_pdf_text(pdf_path)
+    updated = db.attach_pdf_to_document(
+        doc_id=doc_id,
+        pdf_filename=pdf_filename,
+        extracted_text=extracted_text or "(未能从该 PDF 中提取到可选中文本，可能为扫描版 PDF)",
+        page_count=page_count,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return updated
 
 
 @app.get("/api/documents/{doc_id}")

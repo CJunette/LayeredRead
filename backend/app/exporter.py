@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime
 from typing import Any
@@ -392,12 +393,16 @@ def export_document_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
         assign_nums(root_node["id"], "")
 
     msg_turn_label: dict[str, str] = {}
+    msg_assistant_turn: dict[str, int] = {}
     for n in nodes:
         turn = 0
+        assistant_idx = 0
         for m in n.get("messages", []):
             if m["role"] == "user":
                 turn += 1
             else:
+                assistant_idx += 1
+                msg_assistant_turn[m["id"]] = assistant_idx
                 msg_turn_label[m["id"]] = (
                     f"Turn {max(1, turn)} Reply" if is_en else f"第 {max(1, turn)} 轮回复"
                 )
@@ -576,6 +581,46 @@ def export_document_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
 
         render_branch(root_node["id"])
 
+    # Append minimal missing-only structural metadata (HTML comment, hidden in Markdown renderers).
+    # Only stores fields NOT already present in the visible Markdown (e.g. PDF rects, exact char
+    # offsets, open/hidden window state, source_type & pdf_filename hint) — zero duplicated prose.
+    meta_branches: dict[str, dict[str, Any]] = {}
+    for n in branch_nodes:
+        num = node_num.get(n["id"])
+        if not num:
+            continue
+        entry: dict[str, Any] = {}
+        if not n.get("is_open", True):
+            entry["open"] = False
+        pmid = n.get("parent_message_id")
+        if pmid and pmid in msg_assistant_turn:
+            entry["p_turn"] = msg_assistant_turn[pmid]
+        qm = n.get("quote_meta") or {}
+        clean_qm = {
+            k: v
+            for k, v in qm.items()
+            if k in ("page", "rects", "start_offset", "end_offset") and v is not None
+        }
+        if clean_qm:
+            entry["qm"] = clean_qm
+        if entry:
+            meta_branches[num] = entry
+
+    reading_meta: dict[str, Any] = {
+        "v": 1,
+        "kind": "reading",
+        "source_type": doc.get("source_type", "url"),
+    }
+    if doc.get("page_count"):
+        reading_meta["page_count"] = doc["page_count"]
+    if doc.get("pdf_filename"):
+        reading_meta["pdf_hint"] = doc["pdf_filename"]
+    if meta_branches:
+        reading_meta["branches"] = meta_branches
+
+    meta_json = json.dumps(reading_meta, ensure_ascii=False, separators=(",", ":")).replace("-->", "--\\>")
+    lines.append(f"<!-- LAYEREDREAD_META_V1:{meta_json} -->")
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -603,6 +648,13 @@ def export_notes_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
         assign_nums(root_node["id"], "")
 
     node_by_id = {n["id"]: n for n in nodes}
+    msg_assistant_turn: dict[str, int] = {}
+    for n in nodes:
+        a_idx = 0
+        for m in n.get("messages", []):
+            if m.get("role") == "assistant":
+                a_idx += 1
+                msg_assistant_turn[m["id"]] = a_idx
     total_citations = sum(len(note.get("citations", [])) for note in notes)
     exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     default_title = "Untitled Paper" if is_en else "未命名论文"
@@ -675,5 +727,38 @@ def export_notes_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
             lines.append("")
         lines.append("---")
         lines.append("")
+
+    # Append minimal missing-only citation metadata (branch num, reply turn, PDF rects & exact char offsets).
+    notes_meta_items: list[list[dict[str, Any]]] = []
+    for note in notes:
+        cit_metas: list[dict[str, Any]] = []
+        for cit in note.get("citations", []):
+            cm: dict[str, Any] = {"sk": cit.get("source_kind", "message")}
+            if cit.get("source_kind") == "message":
+                nid = cit.get("node_id")
+                bnum = node_num.get(nid or "")
+                cm["bn"] = bnum if bnum else "root"
+                mid = cit.get("message_id")
+                if mid and mid in msg_assistant_turn:
+                    cm["turn"] = msg_assistant_turn[mid]
+            qm = cit.get("quote_meta") or {}
+            clean_qm = {
+                k: v
+                for k, v in qm.items()
+                if k in ("page", "rects", "start_offset", "end_offset") and v is not None
+            }
+            if clean_qm:
+                cm["qm"] = clean_qm
+            cit_metas.append(cm)
+        notes_meta_items.append(cit_metas)
+
+    notes_meta = {
+        "v": 1,
+        "kind": "notes",
+        "source_type": doc.get("source_type", "url"),
+        "notes": notes_meta_items,
+    }
+    meta_json = json.dumps(notes_meta, ensure_ascii=False, separators=(",", ":")).replace("-->", "--\\>")
+    lines.append(f"<!-- LAYEREDREAD_NOTES_META_V1:{meta_json} -->")
 
     return "\n".join(lines).rstrip() + "\n"
