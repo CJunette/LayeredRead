@@ -1257,6 +1257,22 @@ mark.dual-highlight.active-citation {
   gap: 8px;
 }
 
+.selection-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: move;
+  user-select: none;
+  margin: -4px -4px 0;
+  padding: 4px 4px 2px;
+  border-radius: 6px;
+}
+
+.selection-popover-header:hover {
+  background: var(--bg-paper);
+}
+
 .selection-popover-quote {
   font-size: 12px;
   color: #854d0e;

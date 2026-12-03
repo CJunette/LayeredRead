@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CornerDownRight, Plus, StickyNote, X } from 'lucide-react';
+import { CornerDownRight, GripHorizontal, Plus, StickyNote, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DocumentNote, PendingBranchSelection } from '../types';
 import { MarkdownContent } from './MarkdownContent';
@@ -25,25 +25,81 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const [mode, setMode] = useState<'pill' | 'branch' | 'note'>('pill');
   const [question, setQuestion] = useState('');
   const [newNoteTitle, setNewNoteTitle] = useState('');
+  const [customPos, setCustomPos] = useState<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   useEffect(() => {
     setMode('pill');
     setQuestion('');
     setNewNoteTitle('');
+    setCustomPos(null);
   }, [selection]);
 
   useEffect(() => {
+    setCustomPos(null);
     if (mode === 'branch') {
       inputRef.current?.focus();
     } else if (mode === 'note') {
       noteInputRef.current?.focus();
     }
   }, [mode]);
+
+  // Smooth iframe-safe dragging for the expanded branch / note popover
+  useEffect(() => {
+    const onUp = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      document.body.classList.remove('is-dragging-ui');
+      document.body.style.userSelect = '';
+    };
+
+    const onMove = (e: MouseEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if ((e.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
+      const w = popRef.current?.offsetWidth || 350;
+      const h = popRef.current?.offsetHeight || 200;
+      const maxX = Math.max(8, window.innerWidth - Math.min(w, 160));
+      const maxY = Math.max(56, window.innerHeight - Math.min(h, 80));
+      const nextX = Math.min(Math.max(8, drag.origX + (e.clientX - drag.startX)), maxX);
+      const nextY = Math.min(Math.max(56, drag.origY + (e.clientY - drag.startY)), maxY);
+      setCustomPos({ x: nextX, y: nextY });
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      document.body.classList.remove('is-dragging-ui');
+    };
+  }, []);
+
+  const handleHeaderMouseDown = (defaultLeft: number, defaultTop: number, e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    e.preventDefault();
+    const curX = customPos ? customPos.x : defaultLeft;
+    const curY = customPos ? customPos.y : defaultTop;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: curX,
+      origY: curY,
+    };
+    document.body.classList.add('is-dragging-ui');
+    document.body.style.userSelect = 'none';
+  };
 
   useEffect(() => {
     if (mode !== 'pill') return;
@@ -156,18 +212,23 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     );
   }
 
-  const dialogLeft = Math.min(Math.max(12, selection.anchorX - 175), window.innerWidth - 368);
+  const defaultLeft = Math.min(Math.max(12, selection.anchorX - 175), window.innerWidth - 368);
 
   if (mode === 'note') {
     const estimatedHeight = notes.length > 0 ? Math.min(340, 185 + notes.length * 40) : 175;
     const preferAbove = selection.anchorY > estimatedHeight + 68;
-    const dialogTop = preferAbove
+    const defaultTop = preferAbove
       ? Math.max(60, selection.anchorY - estimatedHeight - 10)
       : Math.min(window.innerHeight - estimatedHeight - 16, Math.max(60, selection.anchorY + 28));
+    const dialogLeft = customPos ? customPos.x : defaultLeft;
+    const dialogTop = customPos ? customPos.y : defaultTop;
 
     return (
       <div ref={popRef} className="selection-popover selection-note-popover" style={{ left: dialogLeft, top: dialogTop }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div
+          className="selection-popover-header"
+          onMouseDown={(e) => handleHeaderMouseDown(defaultLeft, defaultTop, e)}
+        >
           <span
             style={{
               fontSize: 12.5,
@@ -178,6 +239,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
               gap: 6,
             }}
           >
+            <GripHorizontal size={13} style={{ color: '#6ee7b7', flexShrink: 0 }} />
             <StickyNote size={14} style={{ color: '#059669' }} />
             {t.notePickHeader}
           </span>
@@ -259,13 +321,18 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   }
 
   const preferAbove = selection.anchorY > 250;
-  const dialogTop = preferAbove
+  const defaultTop = preferAbove
     ? Math.max(60, selection.anchorY - 205)
     : Math.min(window.innerHeight - 215, Math.max(60, selection.anchorY + 28));
+  const dialogLeft = customPos ? customPos.x : defaultLeft;
+  const dialogTop = customPos ? customPos.y : defaultTop;
 
   return (
     <div ref={popRef} className="selection-popover" style={{ left: dialogLeft, top: dialogTop }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div
+        className="selection-popover-header"
+        onMouseDown={(e) => handleHeaderMouseDown(defaultLeft, defaultTop, e)}
+      >
         <span
           style={{
             fontSize: 12,
@@ -276,6 +343,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             gap: 5,
           }}
         >
+          <GripHorizontal size={13} style={{ color: 'var(--border-strong)', flexShrink: 0 }} />
           <CornerDownRight size={13} style={{ color: 'var(--accent)' }} />
           {selection.sourceKind === 'pdf'
             ? t.popPdfHeader(selection.quoteMeta?.page || '?')
