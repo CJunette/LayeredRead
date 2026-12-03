@@ -19,7 +19,7 @@ from .config import (
     PDF_DIR,
     WEBPAGE_DIR,
 )
-from .exporter import export_document_markdown
+from .exporter import export_document_markdown, export_notes_markdown
 from .gemini_client import (
     build_hierarchical_context,
     check_auth_status,
@@ -265,6 +265,24 @@ def export_markdown(doc_id: str, lang: str = "zh"):
     md_text = export_document_markdown(doc, lang=norm_lang)
     safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", doc["title"]).strip()[:80] or "reading-notes"
     suffix = "layered-notes.md" if norm_lang == "en" else "分层阅读笔记.md"
+    filename = f"{safe_title}-{suffix}"
+    encoded = quote(filename)
+    return Response(
+        content=md_text.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+@app.get("/api/documents/{doc_id}/notes/export.md")
+def export_notes_md(doc_id: str, lang: str = "zh"):
+    doc = db.get_document_full(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    norm_lang = "en" if lang.lower().startswith("en") else "zh"
+    md_text = export_notes_markdown(doc, lang=norm_lang)
+    safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", doc["title"]).strip()[:80] or "annotated-notes"
+    suffix = "annotated-notes.md" if norm_lang == "en" else "标注笔记.md"
     filename = f"{safe_title}-{suffix}"
     encoded = quote(filename)
     return Response(

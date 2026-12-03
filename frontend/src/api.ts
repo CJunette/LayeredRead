@@ -153,6 +153,17 @@ export const api = {
     }
     return res.text();
   },
+
+  exportNotesMarkdownUrl: (docId: string, lang: 'en' | 'zh' = 'zh') =>
+    `/api/documents/${docId}/notes/export.md?lang=${lang}`,
+
+  fetchExportNotesMarkdown: async (docId: string, lang: 'en' | 'zh' = 'zh'): Promise<string> => {
+    const res = await fetch(`/api/documents/${docId}/notes/export.md?lang=${lang}`);
+    if (!res.ok) {
+      throw new Error(`Export notes failed (${res.status})`);
+    }
+    return res.text();
+  },
 };
 
 export interface StreamHandlers {

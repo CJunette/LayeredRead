@@ -33,6 +33,8 @@ export const translations = {
     promptsBtnTitle: 'Default reading prompt & model settings',
     notesBtn: 'Notes',
     notesBtnTitle: 'Open floating annotated notes for this paper',
+    exportNotesBtn: 'Export Notes',
+    exportNotesBtnTitle: 'Preview, copy, or download annotated notes separately (.md)',
     exportBtn: 'Export Markdown',
     exportBtnTitle: 'Preview, copy, or download layered notes as Markdown (.md)',
     langSwitchTitle: 'Switch UI language (English / 中文)',
@@ -210,6 +212,7 @@ export const translations = {
 
     // ExportMarkdownModal
     exportModalTitle: 'Export Layered Reading Notes (Markdown)',
+    exportNotesModalTitle: 'Export Annotated Notes (Markdown)',
     exportStats: (chars: number, lines: number) => `${chars} chars / ${lines} lines`,
     tabSource: 'Markdown Source',
     tabPreview: 'Rendered Preview',
@@ -234,6 +237,8 @@ export const translations = {
     promptsBtnTitle: '默认阅读提示词与模型设置',
     notesBtn: '笔记',
     notesBtnTitle: '打开当前论文的标注笔记浮窗',
+    exportNotesBtn: '导出笔记',
+    exportNotesBtnTitle: '单独预览、复制或下载当前论文的标注笔记 (.md)',
     exportBtn: '导出 Markdown',
     exportBtnTitle: '预览、一键复制或下载当前论文的分层阅读笔记 (.md)',
     langSwitchTitle: '切换界面语言 (English / 中文)',
@@ -408,6 +413,7 @@ export const translations = {
 
     // ExportMarkdownModal
     exportModalTitle: '导出分层阅读笔记（Markdown）',
+    exportNotesModalTitle: '导出标注笔记（Markdown）',
     exportStats: (chars: number, lines: number) => `${chars} 字符 / ${lines} 行`,
     tabSource: 'Markdown 源码',
     tabPreview: '渲染预览',

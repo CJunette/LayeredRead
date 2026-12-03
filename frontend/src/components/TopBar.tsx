@@ -16,6 +16,7 @@ interface TopBarProps {
   onOpenNewDoc: () => void;
   onOpenSettings: () => void;
   onToggleNotes: () => void;
+  onExportNotes: () => void;
   onExportMarkdown: () => void;
 }
 
@@ -32,6 +33,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenNewDoc,
   onOpenSettings,
   onToggleNotes,
+  onExportNotes,
   onExportMarkdown,
 }) => {
   const { lang, t, toggleLang } = useI18n();
@@ -135,6 +137,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <StickyNote size={14} style={notesOpen ? { color: '#059669' } : undefined} />
           {t.notesBtn}
           {notesCount > 0 && <span className="topbar-note-badge">{notesCount}</span>}
+        </button>
+
+        <button
+          className="btn btn-emerald-soft"
+          disabled={!currentDocId || notesCount === 0}
+          onClick={onExportNotes}
+          title={t.exportNotesBtnTitle}
+        >
+          <Download size={14} />
+          {t.exportNotesBtn}
         </button>
 
         <button

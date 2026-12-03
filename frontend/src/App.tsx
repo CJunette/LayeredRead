@@ -31,7 +31,7 @@ export default function App() {
 
   const [showNewModal, setShowNewModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportModalMode, setExportModalMode] = useState<'reading' | 'notes' | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PendingBranchSelection | null>(null);
 
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
@@ -90,7 +90,7 @@ export default function App() {
   useEffect(() => {
     if (!maximizedNodeId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !showNewModal && !showSettingsModal && !showExportModal && !pendingSelection) {
+      if (e.key === 'Escape' && !showNewModal && !showSettingsModal && !exportModalMode && !pendingSelection) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
           setMaximizedNodeId(null);
@@ -99,7 +99,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [maximizedNodeId, showNewModal, showSettingsModal, showExportModal, pendingSelection]);
+  }, [maximizedNodeId, showNewModal, showSettingsModal, exportModalMode, pendingSelection]);
 
   // Initial bootstrap
   useEffect(() => {
@@ -618,7 +618,12 @@ export default function App() {
 
   const handleExportMarkdown = useCallback(() => {
     if (!currentDoc) return;
-    setShowExportModal(true);
+    setExportModalMode('reading');
+  }, [currentDoc]);
+
+  const handleExportNotes = useCallback(() => {
+    if (!currentDoc) return;
+    setExportModalMode('notes');
   }, [currentDoc]);
 
   const handleChangeModel = useCallback(async (modelSlug: string) => {
@@ -646,6 +651,7 @@ export default function App() {
         onOpenNewDoc={() => setShowNewModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
         onToggleNotes={handleToggleNotesWindow}
+        onExportNotes={handleExportNotes}
         onExportMarkdown={handleExportMarkdown}
       />
 
@@ -823,6 +829,7 @@ export default function App() {
           onDeleteNote={handleDeleteNote}
           onDeleteCitation={handleDeleteCitation}
           onJumpToCitation={handleJumpToCitation}
+          onExportNotes={handleExportNotes}
           onClose={() => setNoteWindowOpen(false)}
         />
       )}
@@ -849,11 +856,12 @@ export default function App() {
         />
       )}
 
-      {showExportModal && currentDoc && (
+      {exportModalMode && currentDoc && (
         <ExportMarkdownModal
           docId={currentDoc.id}
           docTitle={currentDoc.title}
-          onClose={() => setShowExportModal(false)}
+          mode={exportModalMode}
+          onClose={() => setExportModalMode(null)}
         />
       )}
     </>

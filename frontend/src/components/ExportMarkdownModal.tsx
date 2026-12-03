@@ -7,12 +7,14 @@ import { MarkdownContent } from './MarkdownContent';
 interface ExportMarkdownModalProps {
   docId: string;
   docTitle: string;
+  mode?: 'reading' | 'notes';
   onClose: () => void;
 }
 
 export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   docId,
   docTitle,
+  mode = 'reading',
   onClose,
 }) => {
   const { lang, t } = useI18n();
@@ -26,8 +28,11 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    api
-      .fetchExportMarkdown(docId, lang)
+    const fetcher =
+      mode === 'notes'
+        ? api.fetchExportNotesMarkdown(docId, lang)
+        : api.fetchExportMarkdown(docId, lang);
+    fetcher
       .then((text) => {
         if (!cancelled) setMarkdown(text);
       })
@@ -40,7 +45,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [docId, lang]);
+  }, [docId, lang, mode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -67,7 +72,10 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   };
 
   const handleDownload = () => {
-    window.location.href = api.exportMarkdownUrl(docId, lang);
+    window.location.href =
+      mode === 'notes'
+        ? api.exportNotesMarkdownUrl(docId, lang)
+        : api.exportMarkdownUrl(docId, lang);
   };
 
   const lineCount = markdown ? markdown.split('\n').length : 0;
@@ -77,7 +85,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
       <div className="modal-card export-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-            <span>{t.exportModalTitle}</span>
+            <span>{mode === 'notes' ? t.exportNotesModalTitle : t.exportModalTitle}</span>
             <span
               style={{
                 fontSize: 12,

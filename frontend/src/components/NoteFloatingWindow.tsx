@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Check,
+  Download,
   GripHorizontal,
   Plus,
   Quote,
@@ -23,6 +24,7 @@ interface NoteFloatingWindowProps {
   onDeleteNote: (noteId: string) => void;
   onDeleteCitation: (citationId: string) => void;
   onJumpToCitation: (citation: NoteCitation) => void;
+  onExportNotes: () => void;
   onClose: () => void;
 }
 
@@ -37,6 +39,7 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
   onDeleteNote,
   onDeleteCitation,
   onJumpToCitation,
+  onExportNotes,
   onClose,
 }) => {
   const { t } = useI18n();
@@ -74,16 +77,16 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
   const onUpdateNoteRef = useRef(onUpdateNote);
   onUpdateNoteRef.current = onUpdateNote;
 
-  const flushSave = useCallback(() => {
+  const flushSave = useCallback((): Promise<void> => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     const pending = dirtyRef.current;
-    if (!pending) return;
+    if (!pending) return Promise.resolve();
     dirtyRef.current = null;
     setSaveState('saving');
-    Promise.resolve(
+    return Promise.resolve(
       onUpdateNoteRef.current(pending.noteId, {
         title: pending.title.trim() || t.noteUntitled,
         content: pending.content,
@@ -208,6 +211,21 @@ export const NoteFloatingWindow: React.FC<NoteFloatingWindowProps> = ({
         </div>
 
         <div className="note-float-header-actions">
+          {notes.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: 26, padding: '0 7px', fontSize: 11.5, color: '#047857' }}
+              title={t.exportNotesBtnTitle}
+              onClick={() => {
+                flushSave().finally(() => onExportNotes());
+              }}
+            >
+              <Download size={13} />
+              {t.exportNotesBtn}
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-icon btn-ghost"

@@ -576,43 +576,104 @@ def export_document_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
 
         render_branch(root_node["id"])
 
-    # 4. Annotated Notes (if any exist for this document)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def export_notes_markdown(doc: dict[str, Any], lang: str = "zh") -> str:
+    """Render ONLY the document's annotated notes and their source-attributed citations into Markdown."""
+    is_en = lang == "en"
+    nodes: list[dict[str, Any]] = doc.get("nodes", [])
     notes: list[dict[str, Any]] = doc.get("notes", [])
-    if notes:
-        lines.append("## Annotated Notes" if is_en else "## 标注笔记")
+
+    by_parent: dict[str | None, list[dict[str, Any]]] = {}
+    root_node: dict[str, Any] | None = None
+    for n in nodes:
+        by_parent.setdefault(n.get("parent_id"), []).append(n)
+        if n.get("parent_id") is None:
+            root_node = n
+
+    node_num: dict[str, str] = {}
+    if root_node:
+        def assign_nums(parent_id: str, prefix: str) -> None:
+            for idx, child in enumerate(by_parent.get(parent_id, []), start=1):
+                num = f"{prefix}.{idx}" if prefix else f"{idx}"
+                node_num[child["id"]] = num
+                assign_nums(child["id"], num)
+
+        assign_nums(root_node["id"], "")
+
+    node_by_id = {n["id"]: n for n in nodes}
+    total_citations = sum(len(note.get("citations", [])) for note in notes)
+    exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    default_title = "Untitled Paper" if is_en else "未命名论文"
+    doc_title = doc.get("title", default_title)
+
+    lines: list[str] = []
+    if is_en:
+        lines.append(f"# {doc_title} — Annotated Notes")
         lines.append("")
-        node_by_id = {n["id"]: n for n in nodes}
-        for idx, note in enumerate(notes, start=1):
-            note_title = (note.get("title") or ("Untitled Note" if is_en else "未命名笔记")).strip()
-            lines.append(f"### {idx}. {note_title}")
-            lines.append("")
-            cits = note.get("citations", [])
-            if cits:
-                for c_idx, cit in enumerate(cits, start=1):
-                    meta = cit.get("quote_meta") or {}
-                    if cit.get("source_kind") == "pdf":
-                        page = meta.get("page")
-                        src = (f"PDF p.{page}" if page else "PDF") if is_en else (f"PDF 第 {page} 页" if page else "PDF 原文")
-                    else:
-                        nid = cit.get("node_id")
-                        bnum = node_num.get(nid or "")
-                        if bnum:
-                            nd = node_by_id.get(nid or "", {})
-                            d_lvl = nd.get("depth", 1)
-                            src = f"Branch {bnum} [L{d_lvl}]" if is_en else f"分支 {bnum} [L{d_lvl}]"
+        if doc.get("source_type") == "pdf":
+            lines.append(f"- **Source**: Local PDF ({doc.get('page_count', 0)} pages)")
+        elif doc.get("source_url"):
+            lines.append(f"- **Source**: {doc['source_url']}")
+        lines.append(f"- **Exported**: {exported_at}")
+        lines.append(f"- **Summary**: {len(notes)} notes · {total_citations} citations")
+    else:
+        lines.append(f"# {doc_title} — 标注笔记")
+        lines.append("")
+        if doc.get("source_type") == "pdf":
+            lines.append(f"- **来源**：本地 PDF（共 {doc.get('page_count', 0)} 页）")
+        elif doc.get("source_url"):
+            lines.append(f"- **来源**：{doc['source_url']}")
+        lines.append(f"- **导出时间**：{exported_at}")
+        lines.append(f"- **统计**：共 {len(notes)} 条笔记 · {total_citations} 条引用")
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+
+    if not notes:
+        lines.append(
+            "*(No annotated notes recorded for this paper yet.)*"
+            if is_en
+            else "*（当前论文暂无标注笔记。）*"
+        )
+        return "\n".join(lines).rstrip() + "\n"
+
+    for idx, note in enumerate(notes, start=1):
+        note_title = (note.get("title") or ("Untitled Note" if is_en else "未命名笔记")).strip()
+        lines.append(f"## {idx}. {note_title}")
+        lines.append("")
+        cits = note.get("citations", [])
+        if cits:
+            for c_idx, cit in enumerate(cits, start=1):
+                meta = cit.get("quote_meta") or {}
+                if cit.get("source_kind") == "pdf":
+                    page = meta.get("page")
+                    src = (f"PDF p.{page}" if page else "PDF") if is_en else (f"PDF 第 {page} 页" if page else "PDF 原文")
+                else:
+                    nid = cit.get("node_id")
+                    bnum = node_num.get(nid or "")
+                    if bnum:
+                        nd = node_by_id.get(nid or "", {})
+                        d_lvl = nd.get("depth", 1)
+                        btitle = (nd.get("title") or "").strip()
+                        if is_en:
+                            src = f"Branch {bnum} [L{d_lvl}]" + (f" · {btitle}" if btitle else "")
                         else:
-                            src = "Root Conversation" if is_en else "主对话"
-                    lines.append(
-                        f"> **Citation {c_idx}** (`{src}`):" if is_en else f"> **引用 {c_idx}**（`{src}`）："
-                    )
-                    lines.append(">")
-                    lines.append(_quote_block(cit.get("quote_text", "")))
-                    lines.append("")
-            body = (note.get("content") or "").strip()
-            if body:
-                lines.append(body)
+                            src = f"分支 {bnum} [L{d_lvl}]" + (f" · {btitle}" if btitle else "")
+                    else:
+                        src = "Root Conversation" if is_en else "原始主对话"
+                lines.append(
+                    f"> **Citation {c_idx}** (`{src}`):" if is_en else f"> **引用 {c_idx}**（`{src}`）："
+                )
+                lines.append(">")
+                lines.append(_quote_block(cit.get("quote_text", "")))
                 lines.append("")
-            lines.append("---")
+        body = (note.get("content") or "").strip()
+        if body:
+            lines.append(body)
             lines.append("")
+        lines.append("---")
+        lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
