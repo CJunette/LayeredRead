@@ -4,6 +4,7 @@ import asyncio
 import base64
 import configparser
 import json
+import logging
 import os
 import re
 import secrets
@@ -16,6 +17,8 @@ from urllib.parse import urlencode
 import httpx
 
 from .config import DATA_DIR, ROOT_DIR
+
+logger = logging.getLogger(__name__)
 
 GDRIVE_AUTH_PATH = DATA_DIR / "gdrive_auth.json"
 RCLONE_CONF_PATH = DATA_DIR / "rclone.conf"
@@ -109,7 +112,7 @@ def _save_rclone_remote_token(token_json_str: str) -> None:
     if not cp.has_section(RCLONE_REMOTE_NAME):
         cp.add_section(RCLONE_REMOTE_NAME)
     cp.set(RCLONE_REMOTE_NAME, "type", "drive")
-    cp.set(RCLONE_REMOTE_NAME, "scope", "drive.file")
+    cp.set(RCLONE_REMOTE_NAME, "scope", "drive")
     cp.set(RCLONE_REMOTE_NAME, "token", token_json_str.strip())
     with conf.open("w", encoding="utf-8") as f:
         cp.write(f)
@@ -216,7 +219,7 @@ def get_gdrive_status(redirect_uri: str = "http://127.0.0.1:8000/api/gdrive/call
         "auth_mode": auth_mode,
         "instant_login_ready": bool(rclone_bin),
         "account_email": store.get("account_email") if connected else None,
-        "folder_name": store.get("folder_name") or "LayeredRead",
+        "folder_name": store.get("folder_name") if "folder_name" in store else "",
         "client_id_hint": client_id_hint,
         "redirect_uri": redirect_uri,
     }
@@ -274,6 +277,39 @@ async def _fetch_drive_account_email(access_token: str) -> str | None:
     return None
 
 
+def _extract_rclone_token_json(full_output: str) -> str | None:
+    """Parse token JSON from rclone authorize stdout (handles both raw JSON and base64-encoded blobs)."""
+    m = re.search(r"--->\s*([\s\S]*?)\s*<---", full_output)
+    if m:
+        payload = m.group(1).strip()
+        if payload.startswith("{"):
+            json.loads(payload)
+            return payload
+        # Decode base64 (rclone RawStdEncoding or StdEncoding)
+        compact = re.sub(r"\s+", "", payload)
+        padded = compact + "=" * ((4 - len(compact) % 4) % 4)
+        try:
+            decoded = base64.b64decode(padded).decode("utf-8")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, dict):
+                if "token" in parsed:
+                    tok = parsed["token"]
+                    return tok if isinstance(tok, str) else json.dumps(tok, ensure_ascii=False)
+                if "access_token" in parsed:
+                    return decoded
+        except Exception:
+            pass
+
+    # Fallback: scan for any inline JSON object containing access_token
+    for cand in re.findall(r"\{[^\n]*\"access_token\"[^\n]*\}", full_output):
+        try:
+            json.loads(cand)
+            return cand
+        except Exception:
+            continue
+    return None
+
+
 async def _wait_for_rclone_authorize(session_id: str, proc: asyncio.subprocess.Process) -> None:
     collected: list[str] = []
     try:
@@ -287,23 +323,10 @@ async def _wait_for_rclone_authorize(session_id: str, proc: asyncio.subprocess.P
 
         await proc.wait()
         full_output = "".join(collected)
-
-        # Extract JSON token block between ---> and <---
-        token_str: str | None = None
-        m = re.search(r"--->\s*(\{[\s\S]*?\})\s*<---", full_output)
-        if m:
-            token_str = m.group(1).strip()
-        else:
-            # Fallback: find JSON object containing access_token
-            for cand in re.findall(r"\{[^\n]*\"access_token\"[^\n]*\}", full_output):
-                try:
-                    json.loads(cand)
-                    token_str = cand
-                    break
-                except Exception:
-                    continue
+        token_str = _extract_rclone_token_json(full_output)
 
         if not token_str:
+            logger.warning("rclone authorize finished without token. rc=%s out=%s", proc.returncode, full_output[:600])
             if _RCLONE_SESSION.get("id") == session_id:
                 _RCLONE_SESSION["status"] = "error"
                 _RCLONE_SESSION["error"] = "未完成 Google 授权或登录被取消，请重试"
@@ -315,8 +338,8 @@ async def _wait_for_rclone_authorize(session_id: str, proc: asyncio.subprocess.P
 
         store = _load_store()
         store["account_email"] = email or "Google Drive"
-        if not store.get("folder_name"):
-            store["folder_name"] = "LayeredRead"
+        if "folder_name" not in store:
+            store["folder_name"] = ""
         _save_store(store)
 
         if _RCLONE_SESSION.get("id") == session_id:
@@ -325,6 +348,7 @@ async def _wait_for_rclone_authorize(session_id: str, proc: asyncio.subprocess.P
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        logger.exception("rclone authorize handler error")
         if _RCLONE_SESSION.get("id") == session_id:
             _RCLONE_SESSION["status"] = "error"
             _RCLONE_SESSION["error"] = f"Google 登录处理失败：{exc}"
@@ -338,13 +362,11 @@ async def start_instant_google_login() -> dict[str, Any]:
     await _stop_existing_rclone_session()
     template_path = _ensure_rclone_success_template()
 
-    # Use least-privilege drive.file scope so LayeredRead can only access files it creates
-    blob = base64.b64encode(json.dumps({"scope": "drive.file"}).encode("utf-8")).decode("ascii").rstrip("=")
+    # Standard drive scope allows browsing existing Drive folders and saving anywhere user chooses
     cmd = [
         rclone_bin,
         "authorize",
         "drive",
-        blob,
         "--auth-no-open-browser",
         "--template",
         str(template_path),
@@ -418,6 +440,141 @@ def get_instant_login_state(session_id: str) -> dict[str, Any]:
     }
 
 
+def _normalize_drive_path(path: str | None) -> str:
+    if not path:
+        return ""
+    parts = [p.strip() for p in path.replace("\\", "/").split("/") if p.strip() and p.strip() not in (".", "..")]
+    return "/".join(parts)
+
+
+async def list_gdrive_folders(path: str = "") -> dict[str, Any]:
+    """List child directories at the given Google Drive path ('' = My Drive root)."""
+    norm_path = _normalize_drive_path(path)
+    rclone_bin = find_rclone_binary()
+    if rclone_bin and _has_rclone_token():
+        conf = _rclone_conf_path()
+        remote_target = f"{RCLONE_REMOTE_NAME}:{norm_path}" if norm_path else f"{RCLONE_REMOTE_NAME}:"
+        proc = await asyncio.create_subprocess_exec(
+            rclone_bin,
+            "lsjson",
+            "--dirs-only",
+            "--no-modtime",
+            "--no-mimetype",
+            "--config",
+            str(conf),
+            remote_target,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate()
+        if proc.returncode != 0:
+            err_text = err.decode("utf-8", errors="replace").strip()
+            if "invalid_grant" in err_text or "token expired" in err_text.lower():
+                disconnect_gdrive()
+                raise ValueError("Google Drive 授权已失效，请重新登录")
+            if "directory not found" in err_text.lower() or "not found" in err_text.lower():
+                return {"path": norm_path, "folders": []}
+            raise ValueError(f"读取 Google Drive 目录失败：{err_text[:250]}")
+
+        raw_items = json.loads(out.decode("utf-8", errors="replace") or "[]")
+        folders = []
+        for it in raw_items:
+            if not it.get("IsDir"):
+                continue
+            name = str(it.get("Name") or "").strip()
+            if not name:
+                continue
+            child_path = f"{norm_path}/{name}" if norm_path else name
+            folders.append(
+                {
+                    "id": str(it.get("ID") or child_path),
+                    "name": name,
+                    "path": child_path,
+                }
+            )
+        folders.sort(key=lambda x: x["name"].lower())
+        return {"path": norm_path, "folders": folders}
+
+    # Custom OAuth fallback: list folders under root (or resolved path)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        token, _ = await _ensure_valid_access_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        parent_id = "root"
+        for segment in (norm_path.split("/") if norm_path else []):
+            escaped = _escape_drive_query(segment)
+            q = (
+                f"name = '{escaped}' and mimeType = 'application/vnd.google-apps.folder' "
+                f"and '{parent_id}' in parents and trashed = false"
+            )
+            r = await client.get(GOOGLE_DRIVE_FILES_URL, headers=headers, params={"q": q, "fields": "files(id,name)", "pageSize": 5})
+            files = (r.json().get("files") or []) if r.status_code == 200 else []
+            if not files:
+                return {"path": norm_path, "folders": []}
+            parent_id = files[0]["id"]
+
+        q = (
+            f"mimeType = 'application/vnd.google-apps.folder' "
+            f"and '{parent_id}' in parents and trashed = false"
+        )
+        r = await client.get(
+            GOOGLE_DRIVE_FILES_URL,
+            headers=headers,
+            params={"q": q, "fields": "files(id,name)", "pageSize": 100, "orderBy": "name"},
+        )
+        if r.status_code != 200:
+            raise ValueError(f"读取 Google Drive 目录失败 ({r.status_code})")
+        folders = []
+        for f in r.json().get("files") or []:
+            name = str(f.get("name") or "").strip()
+            if not name:
+                continue
+            child_path = f"{norm_path}/{name}" if norm_path else name
+            folders.append({"id": f["id"], "name": name, "path": child_path})
+        return {"path": norm_path, "folders": folders}
+
+
+async def create_gdrive_folder(parent_path: str, name: str) -> dict[str, Any]:
+    clean_name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (name or "").strip()).strip()
+    if not clean_name:
+        raise ValueError("文件夹名称不能为空")
+    norm_parent = _normalize_drive_path(parent_path)
+    new_path = f"{norm_parent}/{clean_name}" if norm_parent else clean_name
+
+    rclone_bin = find_rclone_binary()
+    if rclone_bin and _has_rclone_token():
+        conf = _rclone_conf_path()
+        proc = await asyncio.create_subprocess_exec(
+            rclone_bin,
+            "mkdir",
+            "--config",
+            str(conf),
+            f"{RCLONE_REMOTE_NAME}:{new_path}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise ValueError(f"创建文件夹失败：{err.decode('utf-8', errors='replace').strip()[:240]}")
+        return {"name": clean_name, "path": new_path}
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        token, _ = await _ensure_valid_access_token(client)
+        parent_id = await _ensure_nested_folder_id(client, token, norm_parent)
+        create = await client.post(
+            GOOGLE_DRIVE_FILES_URL,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            params={"fields": "id,name"},
+            json={
+                "name": clean_name,
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": [parent_id],
+            },
+        )
+        if create.status_code not in (200, 201):
+            raise ValueError(f"创建文件夹失败 ({create.status_code})")
+        return {"id": create.json()["id"], "name": clean_name, "path": new_path}
+
+
 async def _upload_via_rclone(
     filename: str,
     markdown_content: str,
@@ -427,7 +584,8 @@ async def _upload_via_rclone(
     if not rclone_bin:
         raise ValueError("未找到 rclone 可执行文件")
     conf = _rclone_conf_path()
-    remote_path = f"{RCLONE_REMOTE_NAME}:{target_folder}/{filename}"
+    norm_folder = _normalize_drive_path(target_folder)
+    remote_path = f"{RCLONE_REMOTE_NAME}:{norm_folder}/{filename}" if norm_folder else f"{RCLONE_REMOTE_NAME}:{filename}"
 
     # Check if file already existed so we can accurately report created vs updated
     check_proc = await asyncio.create_subprocess_exec(
@@ -488,12 +646,15 @@ async def _upload_via_rclone(
             pass
 
     store = _load_store()
+    store["folder_name"] = norm_folder
+    _save_store(store)
+
     web_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else "https://drive.google.com/drive/my-drive"
     return {
         "file_id": file_id,
         "name": filename,
         "web_view_link": web_link,
-        "folder_name": target_folder,
+        "folder_name": norm_folder,
         "account_email": store.get("account_email"),
         "updated": existed,
     }
@@ -631,39 +792,47 @@ def _escape_drive_query(val: str) -> str:
     return val.replace("\\", "\\\\").replace("'", "\\'")
 
 
-async def _ensure_folder_id(
+async def _ensure_nested_folder_id(
     client: httpx.AsyncClient,
     token: str,
-    folder_name: str,
+    folder_path: str,
 ) -> str:
+    norm = _normalize_drive_path(folder_path)
+    if not norm:
+        return "root"
     headers = {"Authorization": f"Bearer {token}"}
-    escaped = _escape_drive_query(folder_name)
-    query = (
-        f"name = '{escaped}' and mimeType = 'application/vnd.google-apps.folder' "
-        "and trashed = false and 'root' in parents"
-    )
-    search = await client.get(
-        GOOGLE_DRIVE_FILES_URL,
-        headers=headers,
-        params={"q": query, "fields": "files(id,name)", "pageSize": 5},
-    )
-    if search.status_code == 200:
-        files = search.json().get("files") or []
-        if files:
-            return files[0]["id"]
+    parent_id = "root"
+    for segment in norm.split("/"):
+        escaped = _escape_drive_query(segment)
+        query = (
+            f"name = '{escaped}' and mimeType = 'application/vnd.google-apps.folder' "
+            f"and trashed = false and '{parent_id}' in parents"
+        )
+        search = await client.get(
+            GOOGLE_DRIVE_FILES_URL,
+            headers=headers,
+            params={"q": query, "fields": "files(id,name)", "pageSize": 5},
+        )
+        if search.status_code == 200:
+            files = search.json().get("files") or []
+            if files:
+                parent_id = files[0]["id"]
+                continue
 
-    create = await client.post(
-        GOOGLE_DRIVE_FILES_URL,
-        headers={**headers, "Content-Type": "application/json"},
-        params={"fields": "id,name"},
-        json={
-            "name": folder_name,
-            "mimeType": "application/vnd.google-apps.folder",
-        },
-    )
-    if create.status_code not in (200, 201):
-        raise ValueError(f"在 Google Drive 创建文件夹失败 ({create.status_code})：{create.text[:250]}")
-    return create.json()["id"]
+        create = await client.post(
+            GOOGLE_DRIVE_FILES_URL,
+            headers={**headers, "Content-Type": "application/json"},
+            params={"fields": "id,name"},
+            json={
+                "name": segment,
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": [parent_id],
+            },
+        )
+        if create.status_code not in (200, 201):
+            raise ValueError(f"在 Google Drive 创建文件夹失败 ({create.status_code})：{create.text[:250]}")
+        parent_id = create.json()["id"]
+    return parent_id
 
 
 async def upload_markdown_to_gdrive(
@@ -673,7 +842,10 @@ async def upload_markdown_to_gdrive(
 ) -> dict[str, Any]:
     """Upload (or update existing same-name) Markdown file to the user's Google Drive folder."""
     store = _load_store()
-    target_folder = (folder_name or store.get("folder_name") or "LayeredRead").strip() or "LayeredRead"
+    if folder_name is not None:
+        target_folder = _normalize_drive_path(folder_name)
+    else:
+        target_folder = _normalize_drive_path(store.get("folder_name") or "")
 
     # Prefer instant rclone token if connected
     if find_rclone_binary() and _has_rclone_token():
@@ -682,7 +854,7 @@ async def upload_markdown_to_gdrive(
     # Otherwise use custom OAuth token if connected
     async with httpx.AsyncClient(timeout=35.0) as client:
         token, store = await _ensure_valid_access_token(client)
-        folder_id = await _ensure_folder_id(client, token, target_folder)
+        folder_id = await _ensure_nested_folder_id(client, token, target_folder)
 
         headers = {"Authorization": f"Bearer {token}"}
         escaped_name = _escape_drive_query(filename)

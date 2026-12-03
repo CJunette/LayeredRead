@@ -224,15 +224,25 @@ export const translations = {
     gdriveSavingBtn: 'Saving to Drive...',
     gdriveLoggingInBtn: 'Waiting for Google Sign-in...',
     gdriveConnectedLabel: (email: string, folder: string) =>
-      `Google Drive: ${email} · Folder: ${folder}/`,
+      folder ? `Google Drive: ${email} · Last folder: ${folder}/` : `Google Drive: ${email} · My Drive`,
     gdriveSwitchAccount: 'Switch Account',
     gdriveDisconnect: 'Sign Out',
     gdriveConfigBtn: 'Drive Settings',
     gdriveOpenLink: 'Open in Google Drive',
-    gdriveSavedMsg: (folder: string, name: string, updated: boolean) =>
-      updated
-        ? `Updated ${folder}/${name} in Google Drive`
-        : `Saved to Google Drive: ${folder}/${name}`,
+    gdriveSavedMsg: (folder: string, name: string, updated: boolean) => {
+      const loc = folder ? `${folder}/${name}` : name;
+      return updated ? `Updated ${loc} in Google Drive` : `Saved to Google Drive: ${loc}`;
+    },
+    gdrivePickerTitle: 'Save to Google Drive',
+    gdrivePickerFilenameLabel: 'File Name (.md)',
+    gdrivePickerLocationLabel: 'Choose Google Drive Folder',
+    gdriveMyDriveRoot: 'My Drive',
+    gdriveNewFolderBtn: 'New Folder',
+    gdriveNewFolderPlaceholder: 'New folder name...',
+    gdriveCreateBtn: 'Create',
+    gdriveLoadingFolders: 'Loading Google Drive folders...',
+    gdriveEmptyFolders: 'No subfolders here — you can save directly in this folder or create a new one.',
+    gdriveConfirmSaveBtn: 'Save Here',
     gdriveSetupTitle: 'Connect Google Drive (Web OAuth Sign-in)',
     gdriveSetupDesc:
       'One-time local setup: create a free OAuth 2.0 Web Client in Google Cloud Console (enable Google Drive API, add the Redirect URI below), then upload the JSON or paste Client ID & Secret. Credentials are stored locally only and never committed to Git.',
@@ -452,15 +462,25 @@ export const translations = {
     gdriveSavingBtn: '正在上传到 Drive...',
     gdriveLoggingInBtn: '等待 Google 网页登录...',
     gdriveConnectedLabel: (email: string, folder: string) =>
-      `Google Drive：${email} · 目录：${folder}/`,
+      folder ? `Google Drive：${email} · 上次目录：${folder}/` : `Google Drive：${email} · 我的云端硬盘`,
     gdriveSwitchAccount: '切换账号',
     gdriveDisconnect: '退出账号',
     gdriveConfigBtn: '配置 Drive',
     gdriveOpenLink: '在 Google Drive 中打开',
-    gdriveSavedMsg: (folder: string, name: string, updated: boolean) =>
-      updated
-        ? `已更新 Google Drive 中的 ${folder}/${name}`
-        : `已保存到 Google Drive：${folder}/${name}`,
+    gdriveSavedMsg: (folder: string, name: string, updated: boolean) => {
+      const loc = folder ? `${folder}/${name}` : name;
+      return updated ? `已更新 Google Drive 中的 ${loc}` : `已保存到 Google Drive：${loc}`;
+    },
+    gdrivePickerTitle: '选择 Google Drive 保存位置与文件名',
+    gdrivePickerFilenameLabel: '保存文件名（.md）',
+    gdrivePickerLocationLabel: '选择网盘目录',
+    gdriveMyDriveRoot: '我的云端硬盘',
+    gdriveNewFolderBtn: '新建文件夹',
+    gdriveNewFolderPlaceholder: '输入新文件夹名称...',
+    gdriveCreateBtn: '创建',
+    gdriveLoadingFolders: '正在读取 Google Drive 目录...',
+    gdriveEmptyFolders: '当前目录下没有子文件夹，可直接保存到此处或点击右上角新建文件夹。',
+    gdriveConfirmSaveBtn: '保存到此位置',
     gdriveSetupTitle: '连接 Google Drive（独立网页授权登录）',
     gdriveSetupDesc:
       '首次使用需一次性填入你自己的 Google Cloud OAuth 网页应用凭据（开启 Google Drive API，并将下方回调地址加入已授权重定向 URI）。支持直接导入下载的 client_secret.json 或粘贴 Client ID / Secret；凭据仅保存在本机 data/ 目录，绝不上传 Git。',

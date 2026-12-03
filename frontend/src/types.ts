@@ -117,6 +117,12 @@ export interface GDriveStatus {
   redirect_uri: string;
 }
 
+export interface GDriveFolderItem {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface GDriveExportResult {
   file_id: string;
   name: string;

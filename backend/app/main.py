@@ -111,10 +111,16 @@ class GDriveConfigRequest(BaseModel):
     client_json: Optional[str] = None
 
 
+class GDriveFolderCreateRequest(BaseModel):
+    parent_path: Optional[str] = ""
+    name: str = Field(..., min_length=1)
+
+
 class GDriveExportRequest(BaseModel):
     mode: str = Field("reading", pattern="^(reading|notes)$")
     lang: str = "zh"
     folder_name: Optional[str] = None
+    filename: Optional[str] = None
 
 
 # ---------- System & Settings ----------
@@ -551,6 +557,28 @@ def gdrive_instant_login_status(session_id: str):
     return gdrive.get_instant_login_state(session_id)
 
 
+@app.get("/api/gdrive/folders")
+async def gdrive_list_folders_endpoint(path: str = ""):
+    try:
+        return await gdrive.list_gdrive_folders(path=path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to list Google Drive folders")
+        raise HTTPException(status_code=500, detail=f"读取 Google Drive 目录失败：{exc}") from exc
+
+
+@app.post("/api/gdrive/folders")
+async def gdrive_create_folder_endpoint(body: GDriveFolderCreateRequest):
+    try:
+        return await gdrive.create_gdrive_folder(parent_path=body.parent_path or "", name=body.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to create Google Drive folder")
+        raise HTTPException(status_code=500, detail=f"创建文件夹失败：{exc}") from exc
+
+
 @app.get("/api/gdrive/login")
 def gdrive_login_endpoint(request: Request):
     try:
@@ -633,7 +661,13 @@ async def export_to_gdrive_endpoint(doc_id: str, body: GDriveExportRequest):
         md_text = export_document_markdown(doc, lang=norm_lang)
         suffix = "layered-notes.md" if norm_lang == "en" else "分层阅读笔记.md"
 
-    filename = f"{safe_title}-{suffix}"
+    custom_name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (body.filename or "").strip()).strip()
+    if custom_name:
+        if not custom_name.lower().endswith(".md"):
+            custom_name = f"{custom_name}.md"
+        filename = custom_name
+    else:
+        filename = f"{safe_title}-{suffix}"
     try:
         result = await gdrive.upload_markdown_to_gdrive(
             filename=filename,

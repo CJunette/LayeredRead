@@ -6,6 +6,7 @@ import type {
   DocumentNote,
   DocumentSummary,
   GDriveExportResult,
+  GDriveFolderItem,
   GDriveStatus,
   QuoteMeta,
   TreeNode,
@@ -200,9 +201,21 @@ export const api = {
 
   gdriveLoginUrl: () => '/api/gdrive/login',
 
+  listGDriveFolders: (path = '') =>
+    jsonFetch<{ path: string; folders: GDriveFolderItem[] }>(
+      `/api/gdrive/folders?path=${encodeURIComponent(path)}`
+    ),
+
+  createGDriveFolder: (parent_path: string, name: string) =>
+    jsonFetch<{ name: string; path: string }>('/api/gdrive/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_path, name }),
+    }),
+
   exportToGDrive: (
     docId: string,
-    payload: { mode: 'reading' | 'notes'; lang: 'en' | 'zh'; folder_name?: string }
+    payload: { mode: 'reading' | 'notes'; lang: 'en' | 'zh'; folder_name?: string; filename?: string }
   ) =>
     jsonFetch<GDriveExportResult>(`/api/documents/${docId}/export/gdrive`, {
       method: 'POST',
