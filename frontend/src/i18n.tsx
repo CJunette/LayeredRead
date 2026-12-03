@@ -210,7 +210,7 @@ export const translations = {
     savingBtn: 'Saving...',
     saveSettingsBtn: 'Save Settings',
 
-    // ExportMarkdownModal
+    // ExportMarkdownModal & Google Drive
     exportModalTitle: 'Export Layered Reading Notes (Markdown)',
     exportNotesModalTitle: 'Export Annotated Notes (Markdown)',
     exportStats: (chars: number, lines: number) => `${chars} chars / ${lines} lines`,
@@ -220,6 +220,33 @@ export const translations = {
     copyMdBtn: 'Copy Full MD',
     copiedMdBtn: 'Copied Full Markdown',
     exportLoading: 'Generating layered Markdown notes...',
+    gdriveSaveBtn: 'Save to Google Drive',
+    gdriveSavingBtn: 'Saving to Drive...',
+    gdriveLoggingInBtn: 'Waiting for Google Sign-in...',
+    gdriveConnectedLabel: (email: string, folder: string) =>
+      `Google Drive: ${email} · Folder: ${folder}/`,
+    gdriveSwitchAccount: 'Switch Account',
+    gdriveDisconnect: 'Sign Out',
+    gdriveConfigBtn: 'Drive Settings',
+    gdriveOpenLink: 'Open in Google Drive',
+    gdriveSavedMsg: (folder: string, name: string, updated: boolean) =>
+      updated
+        ? `Updated ${folder}/${name} in Google Drive`
+        : `Saved to Google Drive: ${folder}/${name}`,
+    gdriveSetupTitle: 'Connect Google Drive (Web OAuth Sign-in)',
+    gdriveSetupDesc:
+      'One-time local setup: create a free OAuth 2.0 Web Client in Google Cloud Console (enable Google Drive API, add the Redirect URI below), then upload the JSON or paste Client ID & Secret. Credentials are stored locally only and never committed to Git.',
+    gdriveRedirectLabel: 'Authorized Redirect URI (copy into Google Cloud Console):',
+    gdriveUploadJsonBtn: 'Import client_secret.json',
+    gdriveClientIdPlaceholder: 'Google OAuth Client ID',
+    gdriveClientSecretPlaceholder: 'Google OAuth Client Secret',
+    gdriveFolderLabel: 'Target Drive Folder',
+    gdriveSaveAndLoginBtn: 'Save & Sign in with Google',
+    gdriveSaveConfigOnlyBtn: 'Save Config',
+    gdriveLoginNowBtn: 'Sign in with Google',
+    gdrivePopupBlocked: 'Popup was blocked by the browser. Please allow popups for this site and retry.',
+    gdriveSettingsCardTitle: 'Google Drive Cloud Export',
+    gdriveNotConnectedHint: 'Not signed in — sign in via browser popup when saving to Google Drive.',
   },
 
   zh: {
@@ -411,7 +438,7 @@ export const translations = {
     savingBtn: '保存中...',
     saveSettingsBtn: '保存设置',
 
-    // ExportMarkdownModal
+    // ExportMarkdownModal & Google Drive
     exportModalTitle: '导出分层阅读笔记（Markdown）',
     exportNotesModalTitle: '导出标注笔记（Markdown）',
     exportStats: (chars: number, lines: number) => `${chars} 字符 / ${lines} 行`,
@@ -421,6 +448,33 @@ export const translations = {
     copyMdBtn: '一键复制完整 MD',
     copiedMdBtn: '已复制完整 Markdown',
     exportLoading: '正在整理分层阅读笔记...',
+    gdriveSaveBtn: '保存到 Google Drive',
+    gdriveSavingBtn: '正在上传到 Drive...',
+    gdriveLoggingInBtn: '等待 Google 网页登录...',
+    gdriveConnectedLabel: (email: string, folder: string) =>
+      `Google Drive：${email} · 目录：${folder}/`,
+    gdriveSwitchAccount: '切换账号',
+    gdriveDisconnect: '退出账号',
+    gdriveConfigBtn: '配置 Drive',
+    gdriveOpenLink: '在 Google Drive 中打开',
+    gdriveSavedMsg: (folder: string, name: string, updated: boolean) =>
+      updated
+        ? `已更新 Google Drive 中的 ${folder}/${name}`
+        : `已保存到 Google Drive：${folder}/${name}`,
+    gdriveSetupTitle: '连接 Google Drive（独立网页授权登录）',
+    gdriveSetupDesc:
+      '首次使用需一次性填入你自己的 Google Cloud OAuth 网页应用凭据（开启 Google Drive API，并将下方回调地址加入已授权重定向 URI）。支持直接导入下载的 client_secret.json 或粘贴 Client ID / Secret；凭据仅保存在本机 data/ 目录，绝不上传 Git。',
+    gdriveRedirectLabel: '已授权的重定向 URI（复制到 Google Cloud Console）：',
+    gdriveUploadJsonBtn: '导入 client_secret.json',
+    gdriveClientIdPlaceholder: 'Google OAuth Client ID',
+    gdriveClientSecretPlaceholder: 'Google OAuth Client Secret',
+    gdriveFolderLabel: '目标网盘文件夹名',
+    gdriveSaveAndLoginBtn: '保存并打开 Google 网页登录',
+    gdriveSaveConfigOnlyBtn: '仅保存配置',
+    gdriveLoginNowBtn: '打开 Google 网页登录',
+    gdrivePopupBlocked: '浏览器拦截了登录弹窗，请允许本页面弹出窗口后重试。',
+    gdriveSettingsCardTitle: 'Google Drive 云端保存',
+    gdriveNotConnectedHint: '尚未登录 Google Drive — 导出时点击按钮即可在网页中单独登录对应 Google 账号。',
   },
 } as const;
 

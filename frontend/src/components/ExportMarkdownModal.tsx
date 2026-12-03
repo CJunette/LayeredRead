@@ -1,7 +1,24 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Copy, Download, Eye, FileCode2, Loader2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  CloudUpload,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileCode2,
+  FolderOpen,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Settings2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import type { GDriveExportResult, GDriveStatus } from '../types';
 import { MarkdownContent } from './MarkdownContent';
 
 interface ExportMarkdownModalProps {
@@ -24,10 +41,45 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   const [viewMode, setViewMode] = useState<'source' | 'preview'>('source');
   const [copied, setCopied] = useState(false);
 
+  // Google Drive cloud export state
+  const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
+  const [showDriveSetup, setShowDriveSetup] = useState(false);
+  const [driveSaving, setDriveSaving] = useState(false);
+  const [driveLoggingIn, setDriveLoggingIn] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveResult, setDriveResult] = useState<GDriveExportResult | null>(null);
+
+  // One-time OAuth config form
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [folderName, setFolderName] = useState('LayeredRead');
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  const jsonFileRef = useRef<HTMLInputElement>(null);
+  const autoUploadAfterLoginRef = useRef(false);
+
+  const refreshDriveStatus = useCallback(async () => {
+    try {
+      const st = await api.getGDriveStatus();
+      setGdriveStatus(st);
+      setFolderName(st.folder_name || 'LayeredRead');
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDriveStatus();
+  }, [refreshDriveStatus]);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setDriveResult(null);
+    setDriveError(null);
     const fetcher =
       mode === 'notes'
         ? api.fetchExportNotesMarkdown(docId, lang)
@@ -47,13 +99,167 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
     };
   }, [docId, lang, mode]);
 
+  const performDriveUpload = useCallback(async () => {
+    setDriveSaving(true);
+    setDriveError(null);
+    setDriveResult(null);
+    try {
+      const res = await api.exportToGDrive(docId, {
+        mode,
+        lang,
+        folder_name: folderName.trim() || undefined,
+      });
+      setDriveResult(res);
+      setShowDriveSetup(false);
+      await refreshDriveStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      setDriveError(msg);
+      await refreshDriveStatus();
+    } finally {
+      setDriveSaving(false);
+    }
+  }, [docId, folderName, lang, mode, refreshDriveStatus]);
+
+  // Listen for OAuth web popup callback completion
+  useEffect(() => {
+    const onMessage = async (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const data = e.data;
+      if (!data || data.type !== 'layeredread_gdrive_auth') return;
+      setDriveLoggingIn(false);
+      if (data.ok) {
+        setDriveError(null);
+        setShowDriveSetup(false);
+        await refreshDriveStatus();
+        if (autoUploadAfterLoginRef.current) {
+          autoUploadAfterLoginRef.current = false;
+          performDriveUpload();
+        }
+      } else {
+        autoUploadAfterLoginRef.current = false;
+        setDriveError(data.error || 'Google Drive sign-in failed');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [performDriveUpload, refreshDriveStatus]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const openGoogleLoginPopup = (autoUpload: boolean) => {
+    setDriveError(null);
+    autoUploadAfterLoginRef.current = autoUpload;
+    const w = 520;
+    const h = 660;
+    const left = Math.max(40, Math.round(window.screenX + (window.outerWidth - w) / 2));
+    const top = Math.max(40, Math.round(window.screenY + (window.outerHeight - h) / 2));
+    const popup = window.open(
+      api.gdriveLoginUrl(),
+      'layeredread_gdrive_oauth',
+      `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,status=no`
+    );
+    if (!popup) {
+      autoUploadAfterLoginRef.current = false;
+      setDriveError(t.gdrivePopupBlocked);
+      return;
+    }
+    setDriveLoggingIn(true);
+    // Fallback detector if user closes popup manually without completing sign-in
+    const poll = setInterval(() => {
+      if (popup.closed) {
+        clearInterval(poll);
+        setDriveLoggingIn(false);
+      }
+    }, 500);
+  };
+
+  const handleClickSaveToDrive = async () => {
+    setDriveError(null);
+    const st = gdriveStatus || (await refreshDriveStatus());
+    if (!st || !st.configured) {
+      setShowDriveSetup(true);
+      return;
+    }
+    if (!st.connected) {
+      openGoogleLoginPopup(true);
+      return;
+    }
+    await performDriveUpload();
+  };
+
+  const handleSaveConfig = async (andLogin: boolean) => {
+    setSavingConfig(true);
+    setDriveError(null);
+    try {
+      const updated = await api.updateGDriveConfig({
+        client_id: clientId.trim() || undefined,
+        client_secret: clientSecret.trim() || undefined,
+        folder_name: folderName.trim() || 'LayeredRead',
+      });
+      setGdriveStatus(updated);
+      setClientId('');
+      setClientSecret('');
+      if (andLogin) {
+        if (!updated.configured) {
+          setDriveError('请先填写 Client ID 与 Client Secret，或导入 client_secret.json');
+        } else {
+          openGoogleLoginPopup(true);
+        }
+      } else {
+        setShowDriveSetup(false);
+      }
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Save config failed');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleImportClientJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSavingConfig(true);
+    setDriveError(null);
+    try {
+      const text = await file.text();
+      const updated = await api.updateGDriveConfig({
+        client_json: text,
+        folder_name: folderName.trim() || 'LayeredRead',
+      });
+      setGdriveStatus(updated);
+      openGoogleLoginPopup(true);
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Invalid JSON file');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    setDriveError(null);
+    setDriveResult(null);
+    const st = await api.disconnectGDrive();
+    setGdriveStatus(st);
+  };
+
+  const handleCopyRedirect = () => {
+    const uri = gdriveStatus?.redirect_uri || `${window.location.origin}/api/gdrive/callback`;
+    navigator.clipboard.writeText(uri).catch(() => {});
+    setCopiedRedirect(true);
+    setTimeout(() => setCopiedRedirect(false), 1800);
+  };
 
   const handleCopy = async () => {
     if (!markdown) return;
@@ -79,6 +285,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
   };
 
   const lineCount = markdown ? markdown.split('\n').length : 0;
+  const redirectUri = gdriveStatus?.redirect_uri || `${window.location.origin}/api/gdrive/callback`;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -107,7 +314,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
         </div>
 
         <div className="export-modal-toolbar">
-          <div className="tab-row" style={{ width: 240 }}>
+          <div className="tab-row" style={{ width: 220 }}>
             <button
               type="button"
               className={`tab-btn ${viewMode === 'source' ? 'active' : ''}`}
@@ -128,7 +335,7 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
             </button>
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
             <button
               type="button"
               className="btn"
@@ -137,6 +344,23 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
             >
               <Download size={14} />
               {t.downloadMdBtn}
+            </button>
+            <button
+              type="button"
+              className="btn btn-gdrive"
+              disabled={loading || !!error || !markdown || driveSaving || driveLoggingIn}
+              onClick={handleClickSaveToDrive}
+            >
+              {driveSaving || driveLoggingIn ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <CloudUpload size={14} />
+              )}
+              {driveSaving
+                ? t.gdriveSavingBtn
+                : driveLoggingIn
+                ? t.gdriveLoggingInBtn
+                : t.gdriveSaveBtn}
             </button>
             <button
               type="button"
@@ -149,6 +373,207 @@ export const ExportMarkdownModal: React.FC<ExportMarkdownModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Connected Google Drive account status strip */}
+        {gdriveStatus?.connected && (
+          <div className="gdrive-status-bar">
+            <div className="gdrive-status-left">
+              <Cloud size={13} style={{ color: '#059669', flexShrink: 0 }} />
+              <span>
+                {t.gdriveConnectedLabel(
+                  gdriveStatus.account_email || 'Google Account',
+                  gdriveStatus.folder_name || 'LayeredRead'
+                )}
+              </span>
+            </div>
+            <div className="gdrive-status-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                onClick={() => openGoogleLoginPopup(false)}
+              >
+                <RefreshCw size={11} />
+                {t.gdriveSwitchAccount}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                onClick={() => setShowDriveSetup((v) => !v)}
+              >
+                <Settings2 size={11} />
+                {t.gdriveConfigBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                onClick={handleDisconnectDrive}
+              >
+                <LogOut size={11} />
+                {t.gdriveDisconnect}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline OAuth setup drawer (first-time setup or folder/client editing) */}
+        {showDriveSetup && (
+          <div className="gdrive-setup-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 13, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cloud size={15} style={{ color: '#2563eb' }} />
+                {t.gdriveSetupTitle}
+              </strong>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                style={{ width: 22, height: 22 }}
+                onClick={() => setShowDriveSetup(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              {t.gdriveSetupDesc}{' '}
+              <a
+                href="https://console.cloud.google.com/apis/credentials"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--accent)', fontWeight: 500 }}
+              >
+                Google Cloud Console ↗
+              </a>
+            </div>
+
+            <div className="gdrive-redirect-row">
+              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{t.gdriveRedirectLabel}</span>
+              <div className="code-box" style={{ padding: '6px 10px', fontSize: 11.5 }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {redirectUri}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 22, fontSize: 11, background: '#27272a', color: '#fff', borderColor: '#3f3f46' }}
+                  onClick={handleCopyRedirect}
+                >
+                  {copiedRedirect ? <Check size={11} /> : <Copy size={11} />}
+                  {copiedRedirect ? t.copiedShort : t.copyShort}
+                </button>
+              </div>
+            </div>
+
+            <div className="gdrive-form-grid">
+              <input
+                type="text"
+                className="text-input"
+                style={{ height: 32, fontSize: 12 }}
+                placeholder={
+                  gdriveStatus?.client_id_hint
+                    ? `${t.gdriveClientIdPlaceholder} (${gdriveStatus.client_id_hint})`
+                    : t.gdriveClientIdPlaceholder
+                }
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+              />
+              <input
+                type="password"
+                className="text-input"
+                style={{ height: 32, fontSize: 12 }}
+                placeholder={t.gdriveClientSecretPlaceholder}
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <FolderOpen size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  className="text-input"
+                  style={{ height: 32, fontSize: 12 }}
+                  placeholder={t.gdriveFolderLabel}
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <input
+                  ref={jsonFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportClientJson}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 30, fontSize: 12 }}
+                  disabled={savingConfig}
+                  onClick={() => jsonFileRef.current?.click()}
+                >
+                  <Upload size={13} />
+                  {t.gdriveUploadJsonBtn}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                {gdriveStatus?.configured && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 30, fontSize: 12 }}
+                    disabled={savingConfig}
+                    onClick={() => handleSaveConfig(false)}
+                  >
+                    {t.gdriveSaveConfigOnlyBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 30, fontSize: 12 }}
+                  disabled={savingConfig || (!gdriveStatus?.configured && (!clientId.trim() || !clientSecret.trim()))}
+                  onClick={() => handleSaveConfig(true)}
+                >
+                  <CloudUpload size={13} />
+                  {t.gdriveSaveAndLoginBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Upload result / error feedback */}
+        {driveResult && (
+          <div className="gdrive-success-banner">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <Check size={14} style={{ color: '#059669', flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {t.gdriveSavedMsg(driveResult.folder_name, driveResult.name, driveResult.updated)}
+              </span>
+            </span>
+            <a
+              href={driveResult.web_view_link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="gdrive-open-link"
+            >
+              {t.gdriveOpenLink}
+              <ExternalLink size={12} />
+            </a>
+          </div>
+        )}
+
+        {driveError && (
+          <div style={{ padding: '0 18px', marginTop: 10 }}>
+            <div className="error-banner">{driveError}</div>
+          </div>
+        )}
 
         <div className="export-modal-content">
           {loading ? (

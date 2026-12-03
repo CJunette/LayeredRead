@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { Check, Copy, RefreshCw, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Check, Cloud, Copy, LogOut, RefreshCw, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { AppSettings, AuthStatus } from '../types';
+import type { AppSettings, AuthStatus, GDriveStatus } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -26,6 +26,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingAuth, setCheckingAuth] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
+
+  const refreshDrive = useCallback(async () => {
+    try {
+      setGdriveStatus(await api.getGDriveStatus());
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDrive();
+    const onMsg = (e: MessageEvent) => {
+      if (e.origin === window.location.origin && e.data?.type === 'layeredread_gdrive_auth') {
+        refreshDrive();
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [refreshDrive]);
+
+  const openDriveLogin = () => {
+    const w = 520;
+    const h = 660;
+    const left = Math.max(40, Math.round(window.screenX + (window.outerWidth - w) / 2));
+    const top = Math.max(40, Math.round(window.screenY + (window.outerHeight - h) / 2));
+    window.open(
+      api.gdriveLoginUrl(),
+      'layeredread_gdrive_oauth',
+      `width=${w},height=${h},left=${left},top=${top},menubar=no,toolbar=no,status=no`
+    );
+  };
 
   const models = authStatus?.available_models || [];
 
@@ -115,6 +147,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Google Drive cloud export status */}
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              border: '1px solid var(--border)',
+              background: gdriveStatus?.connected ? '#f0fdf4' : 'var(--bg-paper)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cloud size={14} style={{ color: gdriveStatus?.connected ? '#059669' : '#2563eb' }} />
+                {t.gdriveSettingsCardTitle}
+              </strong>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {gdriveStatus?.configured && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ height: 26, fontSize: 12 }}
+                    onClick={openDriveLogin}
+                  >
+                    {gdriveStatus.connected ? t.gdriveSwitchAccount : t.gdriveLoginNowBtn}
+                  </button>
+                )}
+                {gdriveStatus?.connected && (
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost"
+                    style={{ height: 26, fontSize: 12 }}
+                    onClick={async () => setGdriveStatus(await api.disconnectGDrive())}
+                  >
+                    <LogOut size={12} />
+                    {t.gdriveDisconnect}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: gdriveStatus?.connected ? '#166534' : 'var(--text-secondary)', marginTop: 6 }}>
+              {gdriveStatus?.connected
+                ? t.gdriveConnectedLabel(
+                    gdriveStatus.account_email || 'Google Account',
+                    gdriveStatus.folder_name || 'LayeredRead'
+                  )
+                : t.gdriveNotConnectedHint}
+            </div>
           </div>
 
           <div>

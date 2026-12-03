@@ -106,6 +106,24 @@ export interface AppSettings {
   default_prompt_en?: string;
 }
 
+export interface GDriveStatus {
+  configured: boolean;
+  connected: boolean;
+  account_email: string | null;
+  folder_name: string;
+  client_id_hint: string;
+  redirect_uri: string;
+}
+
+export interface GDriveExportResult {
+  file_id: string;
+  name: string;
+  web_view_link: string;
+  folder_name: string;
+  account_email: string | null;
+  updated: boolean;
+}
+
 export interface PendingBranchSelection {
   parentNodeId: string;
   parentMessageId?: string;

@@ -5,6 +5,8 @@ import type {
   DocumentFull,
   DocumentNote,
   DocumentSummary,
+  GDriveExportResult,
+  GDriveStatus,
   QuoteMeta,
   TreeNode,
 } from './types';
@@ -164,6 +166,35 @@ export const api = {
     }
     return res.text();
   },
+
+  getGDriveStatus: () => jsonFetch<GDriveStatus>('/api/gdrive/status'),
+
+  updateGDriveConfig: (payload: {
+    client_id?: string;
+    client_secret?: string;
+    folder_name?: string;
+    client_json?: string;
+  }) =>
+    jsonFetch<GDriveStatus>('/api/gdrive/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  disconnectGDrive: () =>
+    jsonFetch<GDriveStatus>('/api/gdrive/disconnect', { method: 'POST' }),
+
+  gdriveLoginUrl: () => '/api/gdrive/login',
+
+  exportToGDrive: (
+    docId: string,
+    payload: { mode: 'reading' | 'notes'; lang: 'en' | 'zh'; folder_name?: string }
+  ) =>
+    jsonFetch<GDriveExportResult>(`/api/documents/${docId}/export/gdrive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 };
 
 export interface StreamHandlers {

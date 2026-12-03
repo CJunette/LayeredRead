@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import logging
 import re
@@ -5,13 +6,14 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import database as db
+from . import gdrive
 from .config import (
     DEFAULT_READING_PROMPT,
     DEFAULT_READING_PROMPT_EN,
@@ -100,6 +102,19 @@ class CreateNoteRequest(BaseModel):
 class UpdateNoteRequest(BaseModel):
     title: Optional[str] = None
     content: Optional[str] = None
+
+
+class GDriveConfigRequest(BaseModel):
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    folder_name: Optional[str] = None
+    client_json: Optional[str] = None
+
+
+class GDriveExportRequest(BaseModel):
+    mode: str = Field("reading", pattern="^(reading|notes)$")
+    lang: str = "zh"
+    folder_name: Optional[str] = None
 
 
 # ---------- System & Settings ----------
@@ -488,6 +503,136 @@ def delete_citation_endpoint(citation_id: str):
     if not note:
         raise HTTPException(status_code=404, detail="引用不存在")
     return note
+
+
+# ---------- Google Drive OAuth & Cloud Export ----------
+
+
+def _gdrive_redirect_uri(request: Request) -> str:
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/api/gdrive/callback"
+
+
+@app.get("/api/gdrive/status")
+def gdrive_status_endpoint(request: Request):
+    return gdrive.get_gdrive_status(redirect_uri=_gdrive_redirect_uri(request))
+
+
+@app.put("/api/gdrive/config")
+def gdrive_config_endpoint(request: Request, body: GDriveConfigRequest):
+    try:
+        gdrive.save_client_config(
+            client_id=body.client_id,
+            client_secret=body.client_secret,
+            folder_name=body.folder_name,
+            client_json=body.client_json,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return gdrive.get_gdrive_status(redirect_uri=_gdrive_redirect_uri(request))
+
+
+@app.post("/api/gdrive/disconnect")
+def gdrive_disconnect_endpoint(request: Request):
+    gdrive.disconnect_gdrive()
+    return gdrive.get_gdrive_status(redirect_uri=_gdrive_redirect_uri(request))
+
+
+@app.get("/api/gdrive/login")
+def gdrive_login_endpoint(request: Request):
+    try:
+        auth_url = gdrive.build_authorize_url(redirect_uri=_gdrive_redirect_uri(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/api/gdrive/callback")
+async def gdrive_callback_endpoint(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+):
+    payload: dict[str, Any]
+    if error:
+        payload = {"type": "layeredread_gdrive_auth", "ok": False, "error": f"Google 授权已取消或失败：{error}"}
+    elif not code or not state:
+        payload = {"type": "layeredread_gdrive_auth", "ok": False, "error": "缺少回调参数 code 或 state"}
+    else:
+        try:
+            res = await gdrive.handle_oauth_callback(code=code, state=state)
+            payload = {
+                "type": "layeredread_gdrive_auth",
+                "ok": True,
+                "account_email": res.get("account_email"),
+                "folder_name": res.get("folder_name"),
+            }
+        except Exception as exc:
+            logger.exception("Google Drive OAuth callback error")
+            payload = {"type": "layeredread_gdrive_auth", "ok": False, "error": str(exc)}
+
+    title_text = "Google Drive 已连接" if payload["ok"] else "Google Drive 授权失败"
+    body_msg = (
+        f"已连接账号：{html_lib.escape(str(payload.get('account_email') or ''))}，窗口即将自动关闭..."
+        if payload["ok"]
+        else html_lib.escape(str(payload.get("error") or "未知错误"))
+    )
+    payload_js = json.dumps(payload, ensure_ascii=False)
+    html_page = f"""<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>{title_text}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #f8fafc; color: #0f172a; }}
+  .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px 28px; max-width: 420px; text-align: center; box-shadow: 0 10px 30px rgba(15,23,42,0.08); }}
+  h3 {{ margin: 0 0 8px; font-size: 16px; color: {'#047857' if payload['ok'] else '#b91c1c'}; }}
+  p {{ margin: 0; font-size: 13px; color: #475569; line-height: 1.6; }}
+</style></head>
+<body>
+  <div class="card">
+    <h3>{title_text}</h3>
+    <p>{body_msg}</p>
+  </div>
+  <script>
+    try {{
+      if (window.opener) {{
+        window.opener.postMessage({payload_js}, window.location.origin);
+      }}
+    }} catch (e) {{}}
+    setTimeout(function() {{ window.close(); }}, {900 if payload['ok'] else 2600});
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_page)
+
+
+@app.post("/api/documents/{doc_id}/export/gdrive")
+async def export_to_gdrive_endpoint(doc_id: str, body: GDriveExportRequest):
+    doc = db.get_document_full(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    norm_lang = "en" if body.lang.lower().startswith("en") else "zh"
+    safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", doc["title"]).strip()[:80] or "layeredread"
+    if body.mode == "notes":
+        md_text = export_notes_markdown(doc, lang=norm_lang)
+        suffix = "annotated-notes.md" if norm_lang == "en" else "标注笔记.md"
+    else:
+        md_text = export_document_markdown(doc, lang=norm_lang)
+        suffix = "layered-notes.md" if norm_lang == "en" else "分层阅读笔记.md"
+
+    filename = f"{safe_title}-{suffix}"
+    try:
+        result = await gdrive.upload_markdown_to_gdrive(
+            filename=filename,
+            markdown_content=md_text,
+            folder_name=body.folder_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Google Drive upload failed")
+        raise HTTPException(status_code=500, detail=f"上传到 Google Drive 失败：{exc}") from exc
+    return result
 
 
 # ---------- Static Frontend Hosting ----------
