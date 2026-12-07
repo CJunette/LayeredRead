@@ -37,8 +37,10 @@ from .importer import (
 from .ingestion import (
     ensure_cached_webpage,
     extract_pdf_text,
+    fetch_proxied_image,
     ingest_raw_text,
     ingest_url,
+    rewrite_webpage_images_for_proxy,
     save_uploaded_file,
 )
 
@@ -359,8 +361,24 @@ def remove_document(doc_id: str):
     return {"deleted": True, "id": doc_id}
 
 
+@app.get("/api/image-proxy")
+async def image_proxy_endpoint(url: str, referer: str = ""):
+    try:
+        data, content_type = await fetch_proxied_image(url=url, referer=referer)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Image proxy unexpected failure (%s): %s", url, exc)
+        raise HTTPException(status_code=502, detail="加载图片失败") from exc
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/api/documents/{doc_id}/webpage")
-async def get_document_webpage(doc_id: str):
+async def get_document_webpage(doc_id: str, request: Request):
     doc = db.get_document_row(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在")
@@ -371,7 +389,10 @@ async def get_document_webpage(doc_id: str):
         raise HTTPException(status_code=502, detail=f"加载原网页失败：{exc}") from exc
     if not html_path or not html_path.exists():
         raise HTTPException(status_code=404, detail="该文档没有可渲染的原始 HTML 页面")
-    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+    raw_html = html_path.read_text(encoding="utf-8")
+    proxy_base = str(request.base_url).rstrip("/")
+    rewritten = rewrite_webpage_images_for_proxy(raw_html, doc.get("source_url"), proxy_base)
+    return HTMLResponse(content=rewritten)
 
 
 @app.get("/api/documents/{doc_id}/pdf")

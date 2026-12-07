@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -7,14 +9,14 @@ import uuid
 from html import escape as html_escape
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import httpx
 import pymupdf
 import trafilatura
 from bs4 import BeautifulSoup
 
-from .config import PDF_DIR, WEBPAGE_DIR
+from .config import IMG_CACHE_DIR, PDF_DIR, WEBPAGE_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +174,177 @@ async def ensure_cached_webpage(doc_id: str, source_url: str | None) -> Path | N
             used_chrome = True
 
     return save_cached_webpage(doc_id, raw_html, source_url, strip_scripts=used_chrome)
+
+
+def _is_safe_public_http_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _make_proxy_url(proxy_base: str, img_url: str, source_url: str | None) -> str:
+    q_url = quote(img_url, safe="")
+    q_ref = quote(source_url or "", safe="")
+    return f"{proxy_base}/api/image-proxy?url={q_url}&referer={q_ref}"
+
+
+def rewrite_webpage_images_for_proxy(html: str, source_url: str | None, proxy_base: str) -> str:
+    """
+    Rewrite <img> (and <source srcset>) URLs in cached webpage HTML to route through our
+    local Referer-aware /api/image-proxy so hotlink-protected CDNs (e.g. QbitAI / Tencent COS,
+    WeChat, Zhihu) render cleanly inside the localhost iframe despite <base href> & Referer rules.
+    """
+    if not html or not proxy_base:
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    base_url = source_url or ""
+    if not base_url:
+        base_tag = soup.find("base", href=True)
+        if base_tag:
+            base_url = str(base_tag["href"]).strip()
+
+    def resolve_and_proxy(raw_val: str) -> str | None:
+        val = (raw_val or "").strip()
+        if not val or val.startswith(("data:", "blob:", "javascript:", "#")):
+            return None
+        if "/api/image-proxy?" in val:
+            return None
+        abs_url = urljoin(base_url, val) if base_url else val
+        if not abs_url.startswith(("http://", "https://")):
+            return None
+        return _make_proxy_url(proxy_base, abs_url, base_url)
+
+    for img in soup.find_all("img"):
+        # Prefer lazy-load real image URLs if src is empty or an inline placeholder
+        src = str(img.get("src") or "").strip()
+        if not src or src.startswith("data:"):
+            for lazy_attr in ("data-src", "data-original", "data-actualsrc", "data-lazy-src", "data-url"):
+                cand = str(img.get(lazy_attr) or "").strip()
+                if cand and not cand.startswith("data:"):
+                    src = cand
+                    break
+        proxied = resolve_and_proxy(src)
+        if proxied:
+            img["src"] = proxied
+        # Rewrite or clear srcset so browser doesn't bypass proxy with a direct hotlink-blocked URL
+        if img.get("srcset"):
+            new_entries: list[str] = []
+            for part in str(img["srcset"]).split(","):
+                tokens = part.strip().split()
+                if not tokens:
+                    continue
+                p_url = resolve_and_proxy(tokens[0])
+                if p_url:
+                    new_entries.append(" ".join([p_url, *tokens[1:]]))
+            if new_entries:
+                img["srcset"] = ", ".join(new_entries)
+            else:
+                del img["srcset"]
+
+    for source_tag in soup.find_all("source", srcset=True):
+        new_entries = []
+        for part in str(source_tag["srcset"]).split(","):
+            tokens = part.strip().split()
+            if not tokens:
+                continue
+            p_url = resolve_and_proxy(tokens[0])
+            if p_url:
+                new_entries.append(" ".join([p_url, *tokens[1:]]))
+        if new_entries:
+            source_tag["srcset"] = ", ".join(new_entries)
+
+    return str(soup)
+
+
+async def fetch_proxied_image(url: str, referer: str = "") -> tuple[bytes, str]:
+    """
+    Fetch an external image with smart Referer fallback (full page Referer -> origin Referer -> no Referer)
+    and cache it on disk under data/img_cache/ for fast repeat loads.
+    """
+    if not _is_safe_public_http_url(url):
+        raise ValueError("不支持或不允许的图片地址")
+
+    cache_key = hashlib.sha256(f"{url}\n{referer}".encode("utf-8")).hexdigest()
+    bin_path = IMG_CACHE_DIR / f"{cache_key}.bin"
+    ct_path = IMG_CACHE_DIR / f"{cache_key}.ct"
+    if bin_path.exists() and ct_path.exists():
+        try:
+            return bin_path.read_bytes(), ct_path.read_text(encoding="utf-8").strip() or "image/png"
+        except Exception:
+            pass
+
+    referer_candidates: list[str | None] = []
+    if referer and referer.startswith(("http://", "https://")):
+        referer_candidates.append(referer)
+        rp = urlparse(referer)
+        origin_ref = f"{rp.scheme}://{rp.netloc}/"
+        if origin_ref != referer:
+            referer_candidates.append(origin_ref)
+    # Also try image's own origin & empty Referer as fallbacks
+    up = urlparse(url)
+    img_origin = f"{up.scheme}://{up.netloc}/"
+    if img_origin not in referer_candidates:
+        referer_candidates.append(img_origin)
+    referer_candidates.append(None)
+
+    base_headers = {
+        "User-Agent": BROWSER_HEADERS["User-Agent"],
+        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+
+    last_status = 502
+    async with httpx.AsyncClient(follow_redirects=True, timeout=18.0) as client:
+        for ref in referer_candidates:
+            hdrs = dict(base_headers)
+            if ref:
+                hdrs["Referer"] = ref
+            try:
+                resp = await client.get(url, headers=hdrs)
+            except Exception as exc:
+                logger.warning("Image proxy fetch error for %s: %s", url, exc)
+                continue
+            last_status = resp.status_code
+            ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            data = resp.content
+            # Reject XML/HTML error bodies disguised with 200/403 (e.g. Tencent COS AccessDenied XML)
+            head_snip = data[:64].lstrip()
+            looks_like_error_doc = (
+                ct in ("application/xml", "text/xml", "text/html")
+                or head_snip.startswith((b"<?xml", b"<Error", b"<!DOCTYPE html", b"<html"))
+            )
+            if resp.status_code == 200 and data and not looks_like_error_doc:
+                final_ct = ct if ct.startswith("image/") or ct == "application/octet-stream" else "image/png"
+                if final_ct == "application/octet-stream":
+                    if data.startswith(b"\x89PNG"):
+                        final_ct = "image/png"
+                    elif data.startswith(b"\xff\xd8"):
+                        final_ct = "image/jpeg"
+                    elif data.startswith(b"GIF8"):
+                        final_ct = "image/gif"
+                    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                        final_ct = "image/webp"
+                try:
+                    bin_path.write_bytes(data)
+                    ct_path.write_text(final_ct, encoding="utf-8")
+                except OSError:
+                    pass
+                return data, final_ct
+
+    raise ValueError(f"图片加载失败 (HTTP {last_status})")
 
 
 def extract_pdf_text(pdf_path: Path) -> tuple[str, int, str]:

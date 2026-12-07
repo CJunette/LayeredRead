@@ -4,6 +4,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = ROOT_DIR / "data"
 PDF_DIR = DATA_DIR / "pdfs"
 WEBPAGE_DIR = DATA_DIR / "webpages"
+IMG_CACHE_DIR = DATA_DIR / "img_cache"
 DB_PATH = DATA_DIR / "reading.db"
 FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
 PORTABLE_NODE_BIN = ROOT_DIR / ".tools" / "node" / "bin"
@@ -11,6 +12,7 @@ PORTABLE_NODE_BIN = ROOT_DIR / ".tools" / "node" / "bin"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PDF_DIR.mkdir(parents=True, exist_ok=True)
 WEBPAGE_DIR.mkdir(parents=True, exist_ok=True)
+IMG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_GEMINI_MODEL = "gemini-4-carbon-low"
 

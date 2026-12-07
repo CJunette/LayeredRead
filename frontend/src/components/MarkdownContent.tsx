@@ -18,20 +18,38 @@ interface MarkdownContentProps {
   noteCitations?: NoteCitationWithTitle[];
   activeCitationId?: string | null;
   onClickNoteCitation?: (noteId: string, citationId: string) => void;
+  imageReferer?: string | null;
   className?: string;
 }
 
-const StaticMarkdown = React.memo(({ content }: { content: string }) => (
-  <ReactMarkdown
-    remarkPlugins={[remarkGfm, remarkMath]}
-    rehypePlugins={[rehypeKatex]}
-    components={{
-      a: ({ ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-    }}
-  >
-    {content}
-  </ReactMarkdown>
-));
+const StaticMarkdown = React.memo(
+  ({ content, imageReferer }: { content: string; imageReferer?: string | null }) => (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex]}
+      components={{
+        a: ({ ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+        img: ({ src, alt, ...props }) => {
+          const rawSrc = typeof src === 'string' ? src : '';
+          const proxiedSrc =
+            imageReferer && /^https?:\/\//i.test(rawSrc)
+              ? `/api/image-proxy?url=${encodeURIComponent(rawSrc)}&referer=${encodeURIComponent(imageReferer)}`
+              : rawSrc;
+          return (
+            <img
+              {...props}
+              src={proxiedSrc}
+              alt={alt || ''}
+              style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
+            />
+          );
+        },
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+  )
+);
 
 function clearExistingHighlights(container: HTMLElement) {
   const prevMarks = container.querySelectorAll('mark.branch-highlight, mark.note-highlight');
@@ -216,6 +234,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   noteCitations = [],
   activeCitationId = null,
   onClickNoteCitation,
+  imageReferer = null,
   className = '',
 }) => {
   const ref = useRef<HTMLDivElement>(null);
@@ -276,7 +295,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
 
   return (
     <div ref={ref} className={`md-body ${className}`} onClick={handleClick}>
-      <StaticMarkdown content={content} />
+      <StaticMarkdown content={content} imageReferer={imageReferer} />
     </div>
   );
 };

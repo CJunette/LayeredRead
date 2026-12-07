@@ -492,7 +492,10 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                   {document.source_url}
                 </a>
               )}
-              <MarkdownContent content={document.html_content || t.noBodyContent} />
+              <MarkdownContent
+                content={document.html_content || t.noBodyContent}
+                imageReferer={document.source_url}
+              />
             </article>
           )}
         </div>
