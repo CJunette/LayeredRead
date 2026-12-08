@@ -26,14 +26,11 @@
 
 ## Key Features
 
-### Reading library / 阅读文件库
+### Reading library
 
-![Reading library workspace with sample data / 使用示例数据的阅读库工作空间](docs/images/reading-library.png)
+![Reading library workspace with sample data](docs/images/reading-library.png)
 
 Create local libraries, organize existing readings by dragging or selection, and optionally retrieve related passages across a library. Existing readings without a library appear in the system-managed Unfiled library. See the [bilingual upgrade guide](docs/UPGRADE_READING_LIBRARY.md) and [changelog](CHANGELOG.md). The screenshot uses sample data.
-
-在本地创建阅读库，通过拖拽或选择整理已有阅读，也可开启联合阅读以检索库内关联片段。未加入普通阅读库的文章会自动进入系统管理的“未归档阅读”。升级请参阅[中英文升级指南](docs/UPGRADE_READING_LIBRARY.md)和[更新日志](CHANGELOG.md)。截图使用示例数据。
-
 
 - **Zero Extra API Billing**: Powered by your local **Google / Gemini Pro** sign-in via the official [Antigravity CLI (`agy`)](https://antigravity.google) system keychain—no separate API key required. Quick-switch models directly from the top bar (with automatic fallback if a model slug is retired).
 - **Multi-Source Document Ingestion**:
@@ -86,6 +83,14 @@ bash scripts/start.sh
 ```
 
 Open **http://127.0.0.1:8000** in your browser. All papers, annotations, and branching threads are persisted locally in SQLite (`data/reading.db`).
+
+### Local reading libraries and storage
+
+Click **Libraries** in the top bar and create or link a folder under `data/library/`. Sync imports supported files in its top level; repeat sync after changes. Original files and reading history are retained when files go missing. You can also add existing documents manually. Joint reading retrieves a bounded set of labelled, keyword-matched excerpts from other documents, conversations and notes; it can miss relevant connections. The editable overview is saved as `.layeredread-overview.md` in the folder. AI requests still send selected content to the configured Antigravity/Gemini service.
+
+`data/library/articles/` contains a directory for each reading, including a structured `record.json`, readable Markdown files and extracted text, plus PDF or webpage copies when available. Multiple libraries can reference the same reading. `data/reading.db` remains the complete live working database; library settings are also recorded in `data/library/catalog.json`. Generated Markdown is for viewing and is not imported back when edited externally. The first migration retains a one-time database backup at `data/library/pre-migration-reading.db`; existing files are not automatically deleted.
+
+To rebuild the index into a new destination, stop the app and run `cd backend && uv run python rebuild_library_index.py ../data/library /absolute/path/to/new-recovery-directory`. The command refuses to overwrite an existing database and restores available source copies. The library directory and other configuration must be backed up or copied separately. Verify readings and source files before using a recovered database. See the [storage and migration guide](docs/LIBRARY_STORAGE_AND_MIGRATION.md) for details.
 
 ## Project Structure
 
@@ -154,13 +159,15 @@ bash scripts/build_frontend.sh
 bash scripts/start.sh
 ```
 
-### Local reading libraries / 本地阅读文件库
+### 本地阅读文件库
+
+![使用示例数据的阅读库工作空间](docs/images/reading-library.png)
+
+在本地创建阅读库，通过拖拽或选择整理已有阅读，也可开启联合阅读以检索库内关联片段。未加入普通阅读库的文章会自动进入系统管理的“未归档阅读”。升级请参阅[中英文升级指南](docs/UPGRADE_READING_LIBRARY.md)和[更新日志](CHANGELOG.md)。截图使用示例数据。
 
 在顶部点击“阅读库”，在 `data/library/` 下创建或关联本地文件夹，再点击“同步文件夹”。同步读取该文件夹**第一层**的 PDF、Markdown、TXT 和 HTML；修改后需再次同步。应用保存阅读记录和提取的文本到本地数据库，原文件由用户自行管理。文件移走时记录会保留；同一目录内以相同内容重命名的文件会保留原有记录。也可将已有阅读手动加入库。
 
 每个库可开启联合阅读：提问时，系统按关键词从同库其他文章、阅读对话和笔记检索有来源标签的片段，限制上下文大小；原始数据不会因上下文裁剪而删除。检索并非完整或语义检索，可能遗漏关联，模型回答应核对原文。统筹文档可编辑或用 AI 生成草稿，点击保存后写入目录下的 `.layeredread-overview.md`。AI 草稿和阅读问答依旧通过已配置的 Antigravity/Gemini 服务处理，所选内容会发送给该服务；本地部署不代表模型离线运行。
-
-Click **Libraries** in the top bar and create or link a folder under `data/library/`. Sync imports supported files in its top level; repeat sync after changes. Original files and reading history are retained when files go missing. You can also add existing documents manually. Joint reading retrieves a bounded set of labelled, keyword-matched excerpts from other documents, conversations and notes; it can miss relevant connections. The editable overview is saved as `.layeredread-overview.md` in the folder. AI requests still send selected content to the configured Antigravity/Gemini service.
 
 ### 阅读存储与恢复
 
