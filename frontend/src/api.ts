@@ -39,6 +39,9 @@ export const api = {
   getAuthStatus: (refresh = false) =>
     jsonFetch<AuthStatus>(`/api/auth/status${refresh ? '?refresh=true' : ''}`),
 
+  getProvider: (provider?: string) => jsonFetch<{provider:string; base_url:string; model:string; has_api_key:boolean}>(`/api/providers${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`),
+  updateProvider: (body: {provider:string; base_url:string; model:string; api_key?:string; clear_api_key?:boolean}) => jsonFetch<{provider:string; base_url:string; model:string; has_api_key:boolean}>('/api/providers', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}),
+
   getSettings: () => jsonFetch<AppSettings>('/api/settings'),
 
   updateSettings: (body: Partial<AppSettings>) =>

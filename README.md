@@ -2,7 +2,7 @@
 
 # LayeredRead
 
-**A Multi-Layer, Branching Paper Reading Workbench Powered by Your Existing Google / Gemini Pro Account**
+**A Multi-Layer, Branching Paper Reading Workbench**
 
 [English](#english) · [中文说明](#中文说明)
 
@@ -32,7 +32,7 @@
 
 Create local libraries, organize existing readings by dragging or selection, and optionally retrieve related passages across a library. Existing readings without a library appear in the system-managed Unfiled library. See the [bilingual upgrade guide](docs/UPGRADE_READING_LIBRARY.md) and [changelog](CHANGELOG.md). The screenshot uses sample data.
 
-- **Zero Extra API Billing**: Powered by your local **Google / Gemini Pro** sign-in via the official [Antigravity CLI (`agy`)](https://antigravity.google) system keychain—no separate API key required. Quick-switch models directly from the top bar (with automatic fallback if a model slug is retired).
+- **Model providers**: Use the local [Antigravity CLI (`agy`)](https://antigravity.google), an OpenAI-compatible API, or the Anthropic API. Configure the provider and model in settings.
 - **Multi-Source Document Ingestion**:
   - **Local PDFs**: Native PDF.js rendering with zoom, text selection, persistent amber highlight boxes, and jump-to-page navigation.
   - **Webpages & arXiv URLs**: Renders the original webpage directly in the left pane (with a 1-click **Original Page / Extracted Text** toggle); `arxiv.org/abs/...` automatically fetches the native PDF; client-side JS/SPA pages automatically fall back to local headless Chrome rendering so dynamic articles load with full text and images.
@@ -56,11 +56,13 @@ Create local libraries, organize existing readings by dragging or selection, and
 ### Prerequisites
 
 - macOS or Linux with [`uv`](https://docs.astral.sh/uv/) installed
-- Official [Antigravity CLI (`agy`)](https://antigravity.google) installed and signed in with your Google / Gemini Pro account:
+- For the Antigravity provider, install and sign in to the official [Antigravity CLI (`agy`)](https://antigravity.google):
   ```bash
   curl -fsSL https://antigravity.google/cli/install.sh | bash
   bash scripts/login_gemini.sh
   ```
+
+For an OpenAI-compatible or Anthropic API, select the provider in settings and enter its base URL, model ID and API key. Keys are stored locally in `data/model_providers.json` (file permissions `0600`), separate from the reading database; protect this file when backing up `data/`. API requests send the selected reading context to the configured endpoint. The app does not currently support direct Codex or Claude.ai account sign-in.
 
 ### Install & Build
 
@@ -120,11 +122,11 @@ To rebuild the index into a new destination, stop the app and run `cd backend &&
 
 **LayeredRead** 为你提供一个清爽、不丢主线的“安全提问空间”——你可以逐个询问问题，针对任意一个没懂的点一路**打破砂锅问到底**，同时完全不打断主线思路。
 
-如上方预览图所示，界面由 **左侧原始论文页（常驻）+ 中间原始主对话（常驻）+ 右侧提问树与横向逐层扩展区（`L1 → L2 → L3 → ...`）** 组成，直接复用本机已登录的 **Google / Gemini Pro（Antigravity CLI `agy`）账号**，无需额外购买 API Key：
+如上方预览图所示，界面由 **左侧原始论文页（常驻）+ 中间原始主对话（常驻）+ 右侧提问树与横向逐层扩展区（`L1 → L2 → L3 → ...`）** 组成，可选择使用 **Antigravity CLI `agy`** 或配置受支持的模型 API：
 
 ### 核心特性
 
-- **零额外 API 成本**：通过官方 `agy` 共享本机系统钥匙串 Google / Gemini Pro 登录态，顶部栏支持一键切换账号下所有可用模型（旧模型下线时自动兜底切换）。
+- **模型服务**：可在设置中选择本地 Antigravity CLI、OpenAI 兼容 API 或 Anthropic API，并配置相应模型。
 - **多源论文与网页导入**：
   - 支持上传本地 **PDF**（左侧 PDF.js 原版渲染、缩放、划词持久化高亮与页码定位）以及 `.html` / `.htm` / `.md` / `.txt`；
   - 支持输入任意 **网页 / arXiv 链接**：左侧直接渲染原版图文网页（支持一键切换 **原网页 / 提取正文**）；arXiv `abs` 链接自动拉取原版 PDF；遇到前端 JS 动态渲染页面（SPA）自动调用本机 Chrome 无头模式渲染补全；
@@ -142,10 +144,14 @@ To rebuild the index into a new destination, stop the app and run `cd backend &&
   - 点击「导出 Markdown」弹出预览窗（支持切换 **Markdown 源码 / 渲染预览**），提供**一键复制完整 MD** 与下载 `.md` 文件；
   - 自动在上一层被引用处插入精准内联标记或完整段落/表格起止标注框、标明父层轮次、还原干净 LaTeX 公式，并保持大纲层级 100% 对应你的提问树。
 
+### 模型服务配置
+
+在设置中可选择 Antigravity CLI、OpenAI 兼容 API 或 Anthropic API；API 模式需要填写服务地址、模型 ID 和 API Key。密钥保存在本机 `data/model_providers.json`，文件权限为 `0600`，不写入阅读数据库；备份 `data/` 时请保护该文件。请求会将所选阅读上下文发送到配置的服务。目前尚不支持直接登录 Codex 或 Claude.ai 账号。
+
 ### 快速启动
 
 ```bash
-# 1. 安装并登录官方 Antigravity CLI（若已在 Antigravity 客户端登录过则免重复登录）
+# 1. 使用 Antigravity 时，安装并登录官方 CLI（API 模式可跳过）
 curl -fsSL https://antigravity.google/cli/install.sh | bash
 bash scripts/login_gemini.sh
 

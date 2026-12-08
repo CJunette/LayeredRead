@@ -17,6 +17,7 @@ from . import database as db
 from . import gdrive
 from . import libraries
 from . import storage
+from . import providers
 from .config import (
     DEFAULT_READING_PROMPT,
     DEFAULT_READING_PROMPT_EN,
@@ -73,7 +74,7 @@ app.add_middleware(
 @app.middleware("http")
 async def protect_library_api(request: Request, call_next):
     # The library API can access local files; reject cross-site browser requests.
-    if request.url.path.startswith("/api/libraries"):
+    if request.url.path.startswith(("/api/libraries", "/api/providers")):
         from urllib.parse import urlsplit
         origin = request.headers.get("origin")
         host = (urlsplit("//" + request.headers.get("host", "")).hostname or "").lower()
@@ -90,6 +91,14 @@ async def protect_library_api(request: Request, call_next):
 class SettingsUpdate(BaseModel):
     default_prompt: Optional[str] = None
     gemini_model: Optional[str] = None
+
+
+class ProviderUpdate(BaseModel):
+    provider: str
+    base_url: str = ""
+    model: str = ""
+    api_key: Optional[str] = None
+    clear_api_key: bool = False
 
 
 class UrlIngestRequest(BaseModel):
@@ -167,13 +176,18 @@ def health():
 
 @app.get("/api/auth/status")
 def auth_status(refresh: bool = False):
-    return check_auth_status(force_refresh=refresh)
+    selected = providers.public_config()
+    if selected['provider'] == 'agy':
+        return check_auth_status(force_refresh=refresh)
+    return {'cli_installed': True, 'authenticated': bool(selected['has_api_key'] and selected['model']),
+            'auth_method': 'api_key' if selected['has_api_key'] else 'none',
+            'account': selected['provider'], 'available_models': [], 'login_command': '', 'error': None}
 
 
 @app.get("/api/settings")
 def get_settings():
     cfg = db.get_settings()
-    effective = resolve_effective_model(cfg.get("gemini_model", ""))
+    effective = resolve_effective_model(cfg.get("gemini_model", "")) if providers.public_config()["provider"] == "agy" else cfg.get("gemini_model", "")
     if effective and effective != cfg.get("gemini_model", ""):
         cfg = db.update_settings(gemini_model=effective)
     return {
@@ -323,9 +337,25 @@ async def library_generate(ident: str):
                 excerpts.append(f"标题：{doc['title']}\n{doc['extracted_text'][:2500]}")
         prompt = '请根据以下阅读材料生成中文 Markdown 阅读库统筹文档，概括主题、文献关系、研究问题和待探索问题；只依据提供的材料，明确不确定性。直接输出文档。\n' + "\n\n".join(excerpts)
         prompt = prompt.encode("utf-8")[:100000].decode("utf-8", errors="ignore")
-        chunks = [part async for part in stream_gemini_response(prompt, model=db.get_settings().get('gemini_model', ''))]
+        chunks = [part async for part in providers.stream_response(prompt, agy_model=db.get_settings().get('gemini_model', ''))]
         return {'overview': ''.join(chunks)}
     except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/providers")
+def get_provider(provider: Optional[str] = None):
+    try:
+        return providers.public_config(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/providers")
+def put_provider(body: ProviderUpdate):
+    try:
+        return providers.update(body.provider, body.base_url, body.model, body.api_key, body.clear_api_key)
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -678,7 +708,7 @@ async def stream_chat(node_id: str, body: ChatRequest):
         yield _sse("user_message", {"message": user_msg})
         chunks: list[str] = []
         try:
-            async for delta in stream_gemini_response(full_payload, model=model):
+            async for delta in providers.stream_response(full_payload, agy_model=model):
                 chunks.append(delta)
                 yield _sse("delta", {"text": delta})
 
@@ -721,7 +751,7 @@ async def edit_message_and_regenerate(node_id: str, message_id: str, body: ChatR
         yield _sse("edited_messages", {"messages": remaining_messages, "title": updated_title})
         chunks: list[str] = []
         try:
-            async for delta in stream_gemini_response(full_payload, model=model):
+            async for delta in providers.stream_response(full_payload, agy_model=model):
                 chunks.append(delta)
                 yield _sse("delta", {"text": delta})
 

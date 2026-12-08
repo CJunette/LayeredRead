@@ -113,7 +113,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title={t.authTitle}
         >
           <span className="status-dot" />
-          {authStatus?.authenticated ? t.authOk : t.authWarn}
+          {authStatus?.auth_method === 'api_key' ? (lang === 'zh' ? 'API 已配置' : 'API configured') : (authStatus?.authenticated ? t.authOk : t.authWarn)}
         </button>
 
         <button

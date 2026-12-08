@@ -54,7 +54,9 @@ def setup(conn: sqlite3.Connection) -> None:
     conn.execute('CREATE TABLE IF NOT EXISTS archive_dirty (document_id TEXT PRIMARY KEY)')
     for table in ('settings', 'libraries', 'library_documents'):
         for event in ('INSERT', 'UPDATE', 'DELETE'):
-            conn.execute(f"CREATE TRIGGER IF NOT EXISTS archive_catalog_{table}_{event.lower()} AFTER {event} ON {table} BEGIN INSERT OR IGNORE INTO archive_dirty(document_id) VALUES ('__catalog__'); END")
+            trigger = f"archive_catalog_{table}_{event.lower()}"
+            conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.execute(f"CREATE TRIGGER {trigger} AFTER {event} ON {table} BEGIN INSERT INTO archive_dirty(document_id) SELECT '__catalog__' WHERE NOT EXISTS (SELECT 1 FROM archive_dirty WHERE document_id='__catalog__'); END")
     for table, expressions in {
         'documents': ('NEW.id', 'OLD.id'),
         'nodes': ('NEW.document_id', 'OLD.document_id'),
