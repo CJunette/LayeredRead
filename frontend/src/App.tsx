@@ -21,6 +21,7 @@ import { NoteFloatingWindow } from './components/NoteFloatingWindow';
 import { SelectionPopover } from './components/SelectionPopover';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
+import { LibraryModal } from './components/LibraryModal';
 
 export default function App() {
   const { lang, t } = useI18n();
@@ -29,6 +30,7 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings>({ default_prompt: '', gemini_model: '' });
 
+  const [showLibrary, setShowLibrary] = useState(false);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [exportModalMode, setExportModalMode] = useState<'reading' | 'notes' | null>(null);
@@ -688,12 +690,15 @@ export default function App() {
         onChangeModel={handleChangeModel}
         onSelectDoc={loadDocument}
         onDeleteDoc={handleDeleteDocument}
+        onOpenLibrary={() => setShowLibrary(true)}
         onOpenNewDoc={() => setShowNewModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
         onToggleNotes={handleToggleNotesWindow}
         onExportNotes={handleExportNotes}
         onExportMarkdown={handleExportMarkdown}
       />
+
+      {showLibrary && <LibraryModal documents={documents} lang={lang} onClose={() => setShowLibrary(false)} onRefresh={refreshDocumentsList} onOpen={loadDocument} />}
 
       {!currentDoc || !rootNode ? (
         <main className="workspace" style={{ alignItems: 'center', justifyContent: 'center' }}>

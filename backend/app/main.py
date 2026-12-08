@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 
 from . import database as db
 from . import gdrive
+from . import libraries
+from . import storage
 from .config import (
     DEFAULT_READING_PROMPT,
     DEFAULT_READING_PROMPT_EN,
@@ -50,6 +52,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    libraries.init()
+    storage.migrate()
+    db._archive_enabled.add(str(db._active_db_path()))
+    libraries.ensure_unfiled_library()
     yield
 
 
@@ -62,6 +68,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def protect_library_api(request: Request, call_next):
+    # The library API can access local files; reject cross-site browser requests.
+    if request.url.path.startswith("/api/libraries"):
+        from urllib.parse import urlsplit
+        origin = request.headers.get("origin")
+        host = (urlsplit("//" + request.headers.get("host", "")).hostname or "").lower()
+        if host not in {"localhost", "127.0.0.1", "::1"}:
+            return Response("Local host required", status_code=403)
+        if origin and urlsplit(origin).netloc != request.headers.get("host"):
+            return Response("Cross-origin request denied", status_code=403)
+    return await call_next(request)
 
 
 # ---------- Pydantic Schemas ----------
@@ -166,6 +186,147 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(body: SettingsUpdate):
     return db.update_settings(default_prompt=body.default_prompt, gemini_model=body.gemini_model)
+
+
+class LibraryCreate(BaseModel):
+    path: str
+    name: str = ""
+    create_directory: bool = False
+
+class LibraryUpdate(BaseModel):
+    joint: Optional[bool] = None
+    overview: Optional[str] = None
+
+class LibraryBatchAssignment(BaseModel):
+    document_ids: list[str]
+
+class LibraryAssignment(BaseModel):
+    document_id: str
+    add: bool = True
+
+@app.get("/api/libraries")
+def library_list():
+    return libraries.list_libraries()
+
+@app.post("/api/libraries")
+def library_create(body: LibraryCreate):
+    try:
+        from pathlib import Path
+        selected_path = Path(body.path).expanduser().resolve()
+        library_root = storage.root().resolve()
+        if selected_path == library_root or not selected_path.is_relative_to(library_root) or selected_path.is_relative_to(library_root / 'articles'):
+            raise ValueError('阅读库必须位于 data/library 下的独立文件夹中')
+        return libraries.create(body.path, body.name, body.create_directory)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.get("/api/libraries/memberships")
+def library_memberships():
+    with db.get_conn() as conn:
+        rows = conn.execute("""SELECT ld.document_id, l.id AS library_id, l.name
+            FROM library_documents ld JOIN libraries l ON l.id=ld.library_id
+            ORDER BY l.name, l.id""").fetchall()
+        return {"memberships": [dict(row) for row in rows]}
+
+
+@app.get("/api/libraries/unfiled")
+def library_unfiled():
+    return {"documents": libraries.unfiled_documents()}
+
+
+@app.post("/api/libraries/default")
+def library_default():
+    from pathlib import Path
+    root = storage.root().resolve()
+    path = root / '默认阅读库'
+    if path.is_symlink():
+        raise HTTPException(status_code=400, detail="默认阅读库不能是符号链接")
+    for library in libraries.list_libraries():
+        if Path(library['path']) == path:
+            return libraries.get(library['id'])
+    try:
+        return libraries.create(str(path), '', create_directory=not path.exists())
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/libraries/browse")
+def browse_library_directory(path: str = ""):
+    from pathlib import Path
+    try:
+        directory = Path(path).expanduser() if path else storage.root()
+        if not directory.is_absolute():
+            raise ValueError("请输入绝对路径")
+        directory = directory.resolve(strict=True)
+        library_root = storage.root().resolve()
+        if not directory.is_relative_to(library_root) or directory.is_relative_to(library_root / 'articles'):
+            raise ValueError('请在 data/library 文件夹内选择阅读库')
+        if not directory.is_dir():
+            raise ValueError("所选位置不是文件夹")
+        entries = []
+        for child in directory.iterdir():
+            if child.name.startswith('.') or child.is_symlink() or (directory == library_root and child.name == 'articles'):
+                continue
+            if child.is_dir():
+                entries.append({"name": child.name, "path": str(child), "kind": "folder"})
+            elif child.is_file() and child.suffix.lower() in libraries.EXTENSIONS:
+                entries.append({"name": child.name, "path": str(child), "kind": "file"})
+        entries.sort(key=lambda x: (x['kind'] != 'folder', x['name'].casefold()))
+        return {"path": str(directory), "parent": str(directory.parent) if directory != library_root else None, "entries": entries}
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/libraries/{ident}")
+def library_get(ident: str):
+    try:
+        return libraries.get(ident)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+@app.patch("/api/libraries/{ident}")
+def library_update(ident: str, body: LibraryUpdate):
+    try:
+        return libraries.update(ident, body.joint, body.overview)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/api/libraries/{ident}/sync")
+def library_sync(ident: str):
+    try:
+        return libraries.sync(ident)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/api/libraries/{ident}/documents")
+def library_assign(ident: str, body: LibraryAssignment):
+    try:
+        return libraries.assign(ident, body.document_id, body.add)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/api/libraries/{ident}/documents/batch")
+def library_assign_many(ident: str, body: LibraryBatchAssignment):
+    try:
+        return libraries.assign_many(ident, body.document_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/api/libraries/{ident}/generate-overview")
+async def library_generate(ident: str):
+    try:
+        lib = libraries.get(ident)
+        excerpts = []
+        for item in lib['documents'][:30]:
+            doc = db.get_document_row(item['id'])
+            if doc:
+                excerpts.append(f"标题：{doc['title']}\n{doc['extracted_text'][:2500]}")
+        prompt = '请根据以下阅读材料生成中文 Markdown 阅读库统筹文档，概括主题、文献关系、研究问题和待探索问题；只依据提供的材料，明确不确定性。直接输出文档。\n' + "\n\n".join(excerpts)
+        prompt = prompt.encode("utf-8")[:100000].decode("utf-8", errors="ignore")
+        chunks = [part async for part in stream_gemini_response(prompt, model=db.get_settings().get('gemini_model', ''))]
+        return {'overview': ''.join(chunks)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------- Documents ----------
@@ -500,7 +661,7 @@ async def stream_chat(node_id: str, body: ChatRequest):
     settings = db.get_settings()
     model = settings.get("gemini_model", "")
     # Build context BEFORE inserting new user message so it appears cleanly in <current_user_question>
-    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt)
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, libraries.context(doc["id"], body.prompt))
 
     # Save user message immediately
     user_msg = db.add_message(node_id, "user", body.prompt.strip())
@@ -554,7 +715,7 @@ async def edit_message_and_regenerate(node_id: str, message_id: str, body: ChatR
 
     settings = db.get_settings()
     model = settings.get("gemini_model", "")
-    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt)
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, libraries.context(doc["id"], body.prompt))
 
     async def event_generator():
         yield _sse("edited_messages", {"messages": remaining_messages, "title": updated_title})

@@ -142,6 +142,7 @@ def build_hierarchical_context(
     doc: dict[str, Any],
     ancestor_chain: list[dict[str, Any]],
     new_user_prompt: str,
+    library_context: str = "",
 ) -> str:
     """Assemble priority-ordered context strictly within MAX_TOTAL_PAYLOAD_BYTES so user questions are NEVER truncated."""
     current_node = ancestor_chain[-1]
@@ -156,15 +157,15 @@ def build_hierarchical_context(
             "- Respond in the SAME language as `<current_user_question>` (Chinese if the user writes in Chinese, English if the user writes in English).\n"
             "- Directly address the exact question, pushback, or critique in `<current_user_question>`. NEVER ignore the user's question to mechanically summarize the quoted snippet.\n"
             "- Be concise and high-signal; do not repeat paper background or filler.\n"
-            "- Ground all claims strictly in the paper without fabrication; format math in standard LaTeX (`$...$` inline, `$$...$$` display)."
+            "- Ground claims in the paper and labelled related excerpts without fabrication; format math in standard LaTeX (`$...$` inline, `$$...$$` display)."
         )
     else:
         priority_parts.append(
             "You are a rigorous, concise academic reading assistant.\n"
-            "CRITICAL: Do NOT invoke any local tools, shell commands, file reads/writes, or browser tools. Answer directly in pure Markdown based strictly on `<paper_content>`.\n"
+            "CRITICAL: Do NOT invoke any local tools, shell commands, file reads/writes, or browser tools. Answer directly in pure Markdown based on `<paper_content>` and any labelled related library excerpts.\n"
             "Style guidelines:\n"
             "- Respond in the SAME language as `<current_user_question>` (Chinese if the user writes in Chinese, English if the user writes in English).\n"
-            "- Follow `<current_user_question>` faithfully, strictly grounded in the paper without fabrication.\n"
+            "- Follow `<current_user_question>` faithfully, grounded in the paper and labelled related excerpts without fabrication.\n"
             "- Keep explanations dense, clear, and free of filler; format math in standard LaTeX (`$...$` inline, `$$...$$` display)."
         )
 
@@ -250,6 +251,9 @@ def build_hierarchical_context(
                     + "\n...(更早祖先对话已省略)\n</ancestor_conversation_path>"
                 )
             priority_parts.append(anc_block)
+
+    if library_context:
+        priority_parts.append("\n<related_library_context>\n以下是同库相关资料的有限摘录，并非完整材料。在回答中主动指出有依据的跨文献关联，注明文章标题与资料类型；避免把笔记或模型回答当作原文事实，证据不足时明确说明。\n" + library_context + "\n</related_library_context>")
 
     # 4. Paper content LAST, dynamically budgeted to guarantee total payload stays strictly <= MAX_TOTAL_PAYLOAD_BYTES
     header_block = "\n".join(priority_parts)

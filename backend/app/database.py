@@ -6,6 +6,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+import logging
+
+_archive_enabled: set[str] = set()
+logger = logging.getLogger(__name__)
 
 from .config import DB_PATH, DEFAULT_GEMINI_MODEL, DEFAULT_READING_PROMPT
 
@@ -28,7 +32,11 @@ def get_conn():
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
         yield conn
+        changed = conn.total_changes > 0
         conn.commit()
+        if changed and str(db_path) in _archive_enabled:
+            from . import storage
+            storage.flush()
     except Exception:
         conn.rollback()
         raise

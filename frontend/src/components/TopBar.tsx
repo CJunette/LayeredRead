@@ -14,6 +14,7 @@ interface TopBarProps {
   onSelectDoc: (id: string) => void;
   onDeleteDoc: (id: string) => void;
   onOpenNewDoc: () => void;
+  onOpenLibrary: () => void;
   onOpenSettings: () => void;
   onToggleNotes: () => void;
   onExportNotes: () => void;
@@ -31,6 +32,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectDoc,
   onDeleteDoc,
   onOpenNewDoc,
+  onOpenLibrary,
   onOpenSettings,
   onToggleNotes,
   onExportNotes,
@@ -75,6 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
 
+          <button className="btn" onClick={onOpenLibrary}>📁 {lang === 'zh' ? '阅读库' : 'Libraries'}</button>
           <button className="btn btn-primary" onClick={onOpenNewDoc}>
             <Plus size={14} />
             {t.importBtn}
