@@ -29,6 +29,7 @@ interface ExpansionWorkspaceProps {
   onSelectMessageText: (selection: PendingBranchSelection) => void;
   onClickNoteCitation: (noteId: string, citationId: string) => void;
   onJumpToPdfPage: (page: number) => void;
+  onOpenSharedDocument: (documentId:string, nodeId:string) => void;
 }
 
 interface ConnectorLine {
@@ -115,6 +116,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
   onSelectMessageText,
   onClickNoteCitation,
   onJumpToPdfPage,
+  onOpenSharedDocument,
 }) => {
   const { t } = useI18n();
   const boardInnerRef = useRef<HTMLDivElement>(null);
@@ -466,7 +468,6 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
             {layerColumns.map(({ depth, nodes }) => {
               const expandedCount = nodes.filter((n) => !collapsedIds.has(n.id)).length;
               const colWidth = layerWidths[depth] ?? DEFAULT_LAYER_WIDTH;
-
               return (
                 <div key={`layer-${depth}`} className="layer-column-wrap">
                   <div className="layer-column" style={{ width: colWidth }}>
@@ -504,6 +505,9 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                             onClick={() => {
                               if (!isCollapsed) onFocusNode(node.id);
                             }}
+                            onFocusCapture={() => {
+                              if (!isCollapsed && !isFocused) onFocusNode(node.id);
+                            }}
                           >
                             <div
                               className="expansion-card-header"
@@ -536,6 +540,7 @@ export const ExpansionWorkspace: React.FC<ExpansionWorkspaceProps> = ({
                               </div>
 
                               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                {node.shared_target_id && <button type="button" className="btn btn-ghost" style={{height:22,padding:'0 6px',fontSize:11,maxWidth:160,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}} title={node.shared_target_title} onClick={e=>{e.stopPropagation(); onOpenSharedDocument(node.shared_target_id!,node.id);}}>↔ {node.shared_target_title}</button>}
                                 {!isMaximized && (
                                   <span
                                     style={{

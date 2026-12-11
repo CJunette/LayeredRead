@@ -157,7 +157,7 @@ async def ensure_cached_webpage(doc_id: str, source_url: str | None) -> Path | N
         return path
     if not source_url:
         return None
-    content, _ct, encoding = await _fetch_url_bytes(source_url)
+    content, _ct, encoding, effective_url = await _fetch_url_bytes(source_url)
     if _is_pdf_bytes(content):
         return None
     try:
@@ -173,7 +173,7 @@ async def ensure_cached_webpage(doc_id: str, source_url: str | None) -> Path | N
             raw_html = rendered
             used_chrome = True
 
-    return save_cached_webpage(doc_id, raw_html, source_url, strip_scripts=used_chrome)
+    return save_cached_webpage(doc_id, raw_html, effective_url, strip_scripts=used_chrome)
 
 
 def _is_safe_public_http_url(url: str) -> bool:
@@ -506,7 +506,7 @@ def _maybe_arxiv_pdf_url(url: str) -> str | None:
     return None
 
 
-async def _fetch_via_curl(url: str) -> tuple[bytes, str]:
+async def _fetch_via_curl(url: str) -> tuple[bytes, str, str]:
     """Fallback fetcher using macOS system curl (HTTP/2 + native TLS fingerprint)."""
     proc = await asyncio.create_subprocess_exec(
         "curl",
@@ -521,7 +521,7 @@ async def _fetch_via_curl(url: str) -> tuple[bytes, str]:
         "-H",
         f"Accept-Language: {BROWSER_HEADERS['Accept-Language']}",
         "-w",
-        "\n__CT__:%{content_type}",
+        "\n__CT__:%{content_type}\n__URL__:%{url_effective}",
         url,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -535,14 +535,18 @@ async def _fetch_via_curl(url: str) -> tuple[bytes, str]:
     idx = stdout.rfind(marker)
     if idx != -1:
         body = stdout[:idx]
-        ct = stdout[idx + len(marker) :].decode("utf-8", errors="replace").strip().lower()
+        trailer = stdout[idx + len(marker) :].decode("utf-8", errors="replace")
+        ct, _, effective_url = trailer.partition("\n__URL__:")
+        ct = ct.strip().lower()
+        effective_url = effective_url.strip() or url
     else:
         body = stdout
         ct = ""
-    return body, ct
+        effective_url = url
+    return body, ct, effective_url
 
 
-async def _fetch_url_bytes(url: str) -> tuple[bytes, str, str]:
+async def _fetch_url_bytes(url: str) -> tuple[bytes, str, str, str]:
     """Fetch URL bytes with resilient retries (httpx -> SSL fallback -> system curl fallback)."""
     last_err: Exception | None = None
 
@@ -559,7 +563,7 @@ async def _fetch_url_bytes(url: str) -> tuple[bytes, str, str]:
                     last_err = RuntimeError(f"目标站点拒绝访问 (HTTP {resp.status_code})")
                     break  # Jump to curl fallback
                 resp.raise_for_status()
-                return resp.content, resp.headers.get("content-type", "").lower(), resp.encoding or "utf-8"
+                return resp.content, resp.headers.get("content-type", "").lower(), resp.encoding or "utf-8", str(resp.url)
         except httpx.ConnectError as exc:
             last_err = exc
             if verify:
@@ -570,13 +574,22 @@ async def _fetch_url_bytes(url: str) -> tuple[bytes, str, str]:
 
     # Fallback to system curl (handles HTTP/2 & TLS fingerprinting differently)
     try:
-        body, ct = await _fetch_via_curl(url)
-        return body, ct, "utf-8"
+        body, ct, effective_url = await _fetch_via_curl(url)
+        return body, ct, "utf-8", effective_url
     except Exception as curl_exc:
         logger.warning("Both httpx (%s) and curl (%s) failed for %s", last_err, curl_exc, url)
         raise RuntimeError(
-            f"{last_err or curl_exc}（如果该网页有防爬虫验证或需要登录，可先在浏览器保存为 HTML 后上传，或切换到「粘贴正文」直接导入）"
+            f"{last_err or curl_exc}（网页跳转可能受限；请更换网页来源、提供 PDF，或在浏览器保存 HTML 后导入）"
         )
+
+
+def _looks_like_access_block(title: str, extracted: str) -> bool:
+    """Recognize explicit short access gates, not ordinary articles mentioning login."""
+    heading = ' '.join((title or '').lower().split())
+    text = ' '.join((extracted or '').lower().split())
+    title_markers = ('access denied', 'access restricted', 'just a moment', 'sign in to continue', '403 forbidden', 'checking your browser')
+    text_markers = ('you have been blocked', 'enable javascript and cookies to continue', 'access to this page has been denied', 'sign in to access this content')
+    return any(marker in heading for marker in title_markers) or (len(text) < 2500 and any(marker in text for marker in text_markers))
 
 
 async def ingest_url(raw_input: str) -> dict[str, Any]:
@@ -602,17 +615,21 @@ async def ingest_url(raw_input: str) -> dict[str, Any]:
     content: bytes
     content_type: str
     encoding: str
+    effective_url: str
 
     if arxiv_pdf:
         try:
-            content, content_type, encoding = await _fetch_url_bytes(arxiv_pdf)
+            content, content_type, encoding, effective_url = await _fetch_url_bytes(arxiv_pdf)
             if not _is_pdf_bytes(content):
                 # Fallback to original URL if arXiv PDF endpoint didn't return PDF bytes
-                content, content_type, encoding = await _fetch_url_bytes(clean_url)
+                content, content_type, encoding, effective_url = await _fetch_url_bytes(clean_url)
         except Exception:
-            content, content_type, encoding = await _fetch_url_bytes(clean_url)
+            content, content_type, encoding, effective_url = await _fetch_url_bytes(clean_url)
     else:
-        content, content_type, encoding = await _fetch_url_bytes(clean_url)
+        content, content_type, encoding, effective_url = await _fetch_url_bytes(clean_url)
+
+    # Keep the final URL so relative webpage assets resolve after redirects.
+    clean_url = effective_url
 
     # Only treat as PDF if actual bytes are a valid PDF!
     if _is_pdf_bytes(content):
@@ -660,6 +677,8 @@ async def ingest_url(raw_input: str) -> dict[str, Any]:
                     title = r_title or title
                     extracted_md = r_extracted
                     used_chrome = True
+        if _looks_like_access_block(title, extracted_md):
+            raise RuntimeError('论文链接跳转后的页面要求登录或拒绝访问，请更换网页来源或提供 PDF。')
         save_cached_webpage(doc_id, html, source_url=clean_url, strip_scripts=used_chrome)
 
     return {

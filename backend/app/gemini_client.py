@@ -30,6 +30,23 @@ def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
         return text
     return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
+
+def _recent_history(messages: list[dict[str, Any]], budget: int = 28_000) -> str:
+    blocks = []
+    remaining = budget
+    for message in reversed(messages[-10:]):
+        role = '用户' if message['role'] == 'user' else '助手'
+        block = f"{role}：\n{message['content']}\n"
+        raw = block.encode('utf-8')
+        if len(raw) > remaining:
+            if remaining > 100:
+                blocks.append('...(较早内容已省略)\n' + raw[-(remaining - 80):].decode('utf-8', errors='ignore'))
+            break
+        blocks.append(block)
+        remaining -= len(raw)
+    return ''.join(reversed(blocks))
+
+
 _AUTH_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _AUTH_CACHE_TTL = 60.0
 
@@ -196,17 +213,13 @@ def build_hierarchical_context(
         existing_msgs = current_node.get("messages", [])
         if existing_msgs:
             priority_parts.append("\n本扩展窗口内之前的对话历史（请承接上下文，避免重复已经说过的内容）：")
-            for m in existing_msgs[-10:]:
-                role_label = "用户" if m["role"] == "user" else "助手"
-                priority_parts.append(f"{role_label}：\n{m['content']}\n")
+            priority_parts.append(_recent_history(existing_msgs))
         priority_parts.append("</current_expansion_branch>")
     else:
         existing_msgs = current_node.get("messages", [])
         if existing_msgs:
             priority_parts.append("\n<root_conversation_history>")
-            for m in existing_msgs[-10:]:
-                role_label = "用户" if m["role"] == "user" else "助手"
-                priority_parts.append(f"{role_label}：\n{m['content']}\n")
+            priority_parts.append(_recent_history(existing_msgs))
             priority_parts.append("</root_conversation_history>")
 
     # 3. Ancestor path: ONLY include messages up to and including the exact branch anchor message
@@ -253,7 +266,12 @@ def build_hierarchical_context(
             priority_parts.append(anc_block)
 
     if library_context:
-        priority_parts.append("\n<related_library_context>\n以下是同库相关资料的有限摘录，并非完整材料。在回答中主动指出有依据的跨文献关联，注明文章标题与资料类型；避免把笔记或模型回答当作原文事实，证据不足时明确说明。\n" + library_context + "\n</related_library_context>")
+        # Reserve room for the main paper and question before adding related papers.
+        existing_bytes = len('\n'.join(priority_parts).encode('utf-8'))
+        remaining = max(0, MAX_TOTAL_PAYLOAD_BYTES - existing_bytes - len(new_user_prompt.encode('utf-8')) - 22_000)
+        if len(library_context.encode('utf-8')) > remaining:
+            library_context = _truncate_utf8_bytes(library_context.replace('完整提取文本（不含图片）', '正文摘录（不完整，不含图片）'), max(0, remaining - 200)) + '\n[相关资料因上下文预算已截断]'
+        priority_parts.append("\n<related_library_context>\n以下相关资料标明了正文覆盖范围；未标为完整的内容可能只是摘录。在回答中主动指出有依据的跨文献关联，注明文章标题与资料类型；避免把笔记或模型回答当作原文事实，证据不足时明确说明。\n" + library_context + "\n</related_library_context>")
 
     # 4. Paper content LAST, dynamically budgeted to guarantee total payload stays strictly <= MAX_TOTAL_PAYLOAD_BYTES
     header_block = "\n".join(priority_parts)

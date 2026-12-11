@@ -32,15 +32,21 @@ export default function App() {
 
   const [showLibrary, setShowLibrary] = useState(false);
   const [jointBusy, setJointBusy] = useState(false);
+  const creatingBranchRef = useRef(false);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [exportModalMode, setExportModalMode] = useState<'reading' | 'notes' | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PendingBranchSelection | null>(null);
+  const citationPopoverPinned = useRef(false);
+  const selectForBranch = useCallback((selection: PendingBranchSelection) => {
+    if (!citationPopoverPinned.current) setPendingSelection(selection);
+  }, []);
 
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
   const [maximizedNodeId, setMaximizedNodeId] = useState<string | null>(null);
   const [jumpToPage, setJumpToPage] = useState<{ page: number; seq: number } | null>(null);
+  const [jumpToReference, setJumpToReference] = useState<{ number: string; seq: number } | null>(null);
   const [jumpToMessage, setJumpToMessage] = useState<JumpToMessageTarget | null>(null);
 
   // Floating annotated notes state (scoped per paper)
@@ -75,16 +81,22 @@ export default function App() {
   }, []);
 
   const loadDocument = useCallback(async (docId: string) => {
+    if (citationPopoverPinned.current) {
+      window.alert(lang === 'zh' ? '请先关闭引用检查窗口，再切换阅读。' : 'Close the citation check window before switching papers.');
+      return;
+    }
     const full = await api.getDocument(docId);
     setCurrentDoc(full);
+    citationPopoverPinned.current = false;
     setPendingSelection(null);
     setFocusedNodeId(null);
+    setJumpToReference(null);
     setMaximizedNodeId(null);
     setNoteWindowOpen(false);
     setActiveNoteId(null);
     setActiveCitationId(null);
     setJumpToMessage(null);
-  }, []);
+  }, [lang]);
 
   const handleToggleMaximize = useCallback((nodeId: string) => {
     setMaximizedNodeId((prev) => (prev === nodeId ? null : nodeId));
@@ -239,7 +251,7 @@ export default function App() {
                   nodes: doc.nodes.map((n) => {
                     if (n.id !== nodeId) return n;
                     const updatedTitle =
-                      n.depth > 0 && n.messages.length === 0
+                      n.depth > 0 && n.messages.length === 0 && !n.title.includes(' · ')
                         ? prompt.trim().slice(0, 34) + (prompt.trim().length > 34 ? '…' : '')
                         : n.title;
                     return { ...n, title: updatedTitle, messages: [...n.messages, userMsg] };
@@ -441,39 +453,48 @@ export default function App() {
       const msg = hasChildren ? t.confirmDeleteNodeWithChildren : t.confirmDeleteNode;
       if (!window.confirm(msg)) return;
 
-      await api.deleteNode(nodeId);
-      const updated = await api.getDocument(currentDoc.id);
-      setCurrentDoc(updated);
-      refreshDocumentsList().catch(() => {});
+      try {
+        await api.deleteNode(nodeId);
+        const updated = await api.getDocument(currentDoc.id);
+        setCurrentDoc(updated);
+        refreshDocumentsList().catch(() => {});
+      } catch (err) {
+        window.alert(err instanceof Error ? err.message : String(err));
+      }
     },
     [currentDoc, refreshDocumentsList]
   );
 
   const handleConfirmBranchSelection = useCallback(
-    async (question: string) => {
-      if (!currentDoc || !pendingSelection) return;
+    async (question: string, targetDocumentIds: string[] = []) => {
+      if (!currentDoc || !pendingSelection || creatingBranchRef.current) return;
+      creatingBranchRef.current = true;
       const sel = pendingSelection;
-      setPendingSelection(null);
-      window.getSelection()?.removeAllRanges();
 
       const shortTitle = question.trim().slice(0, 34) + (question.trim().length > 34 ? '…' : '');
-      const newNode = await api.createBranchNode(currentDoc.id, {
-        parent_id: sel.parentNodeId,
-        parent_message_id: sel.parentMessageId,
-        source_kind: sel.sourceKind,
-        quote_text: sel.quoteText,
-        quote_meta: sel.quoteMeta,
-        title: shortTitle,
-      });
-
-      setCurrentDoc((doc) => {
-        if (!doc) return doc;
-        return { ...doc, nodes: [...doc.nodes, newNode] };
-      });
+      let newNodes: TreeNode[];
+      try {
+        const payload = {parent_id:sel.parentNodeId, parent_message_id:sel.parentMessageId, source_kind:sel.sourceKind, quote_text:sel.quoteText, quote_meta:sel.quoteMeta, title:shortTitle};
+        newNodes = targetDocumentIds.length ? (await api.createSharedCitations(currentDoc.id, {...payload, target_document_ids:targetDocumentIds})).nodes : [await api.createBranchNode(currentDoc.id, payload)];
+      } catch (err) {
+        creatingBranchRef.current = false;
+        window.alert(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      try {
+        const refreshed = await api.getDocument(currentDoc.id);
+        setCurrentDoc(doc => doc?.id === currentDoc.id ? refreshed : doc);
+      } catch {
+        setCurrentDoc(doc => doc?.id === currentDoc.id ? {...doc, nodes:[...doc.nodes, ...newNodes]} : doc);
+      }
+      creatingBranchRef.current = false;
+      citationPopoverPinned.current = false;
+      setPendingSelection(null);
+      window.getSelection()?.removeAllRanges();
       setMaximizedNodeId(null);
-      focusNode(newNode.id);
+      focusNode(newNodes[0].id);
       refreshDocumentsList().catch(() => {});
-      handleSendMessage(newNode.id, question);
+      for (const node of newNodes) handleSendMessage(node.id, question);
     },
     [currentDoc, focusNode, handleSendMessage, pendingSelection, refreshDocumentsList]
   );
@@ -497,9 +518,7 @@ export default function App() {
     async (title: string) => {
       if (!currentDoc || !pendingSelection) return;
       const sel = pendingSelection;
-      setPendingSelection(null);
-      window.getSelection()?.removeAllRanges();
-
+      try {
       const created = await api.createNote(currentDoc.id, {
         title,
         content: '',
@@ -518,6 +537,9 @@ export default function App() {
       setActiveNoteId(created.id);
       setActiveCitationId(created.citations[0]?.id ?? null);
       setNoteWindowOpen(true);
+      setPendingSelection(null);
+      window.getSelection()?.removeAllRanges();
+      } catch (err) { window.alert(err instanceof Error ? err.message : String(err)); }
     },
     [currentDoc, pendingSelection]
   );
@@ -526,9 +548,7 @@ export default function App() {
     async (noteId: string) => {
       if (!currentDoc || !pendingSelection) return;
       const sel = pendingSelection;
-      setPendingSelection(null);
-      window.getSelection()?.removeAllRanges();
-
+      try {
       const updated = await api.addCitation(noteId, {
         source_kind: sel.sourceKind,
         node_id: sel.sourceKind === 'message' ? sel.parentNodeId : null,
@@ -546,6 +566,9 @@ export default function App() {
       setActiveNoteId(updated.id);
       setActiveCitationId(updated.citations[updated.citations.length - 1]?.id ?? null);
       setNoteWindowOpen(true);
+      setPendingSelection(null);
+      window.getSelection()?.removeAllRanges();
+      } catch (err) { window.alert(err instanceof Error ? err.message : String(err)); }
     },
     [currentDoc, pendingSelection]
   );
@@ -755,8 +778,9 @@ export default function App() {
               focusedNodeId={focusedNodeId}
               activeCitationId={activeCitationId}
               jumpToPage={jumpToPage}
+              jumpToReference={jumpToReference}
               onSelectPdfText={(sel) =>
-                setPendingSelection({
+                selectForBranch({
                   ...sel,
                   parentNodeId: rootNode.id,
                 })
@@ -822,7 +846,7 @@ export default function App() {
                 onSendMessage={handleSendMessage}
                 onEditMessage={handleEditMessage}
                 onStopStream={handleStopStream}
-                onSelectMessageText={setPendingSelection}
+                onSelectMessageText={selectForBranch}
                 onClickBranch={handleOpenAndFocusBranch}
                 onClickNoteCitation={handleOpenNoteFromHighlight}
               />
@@ -855,9 +879,10 @@ export default function App() {
               onSendMessage={handleSendMessage}
               onEditMessage={handleEditMessage}
               onStopStream={handleStopStream}
-              onSelectMessageText={setPendingSelection}
+              onSelectMessageText={selectForBranch}
               onClickNoteCitation={handleOpenNoteFromHighlight}
               onJumpToPdfPage={(page) => setJumpToPage((prev) => ({ page, seq: (prev?.seq || 0) + 1 }))}
+              onOpenSharedDocument={async (docId, nodeId) => { await loadDocument(docId); focusNode(nodeId); }}
             />
           </div>
         </main>
@@ -866,11 +891,14 @@ export default function App() {
       {pendingSelection && (
         <SelectionPopover
           selection={pendingSelection}
+          documentId={currentDoc!.id}
           notes={docNotes}
           onSubmitBranch={handleConfirmBranchSelection}
           onCreateNote={handleCreateNoteWithSelection}
           onAppendToNote={handleAppendToNote}
-          onCancel={() => setPendingSelection(null)}
+          onJumpToReference={(number) => setJumpToReference(prev => ({number, seq: (prev?.seq || 0) + 1}))}
+          onPinChange={(pinned) => { citationPopoverPinned.current = pinned; }}
+          onCancel={() => { citationPopoverPinned.current = false; setPendingSelection(null); }}
         />
       )}
 

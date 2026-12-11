@@ -69,6 +69,43 @@ def setup(conn: sqlite3.Connection) -> None:
             conn.execute(f'''CREATE TRIGGER IF NOT EXISTS archive_{table}_{event.lower()} AFTER {event} ON {table}
                 BEGIN INSERT OR IGNORE INTO archive_dirty(document_id) SELECT {expr} WHERE {expr} IS NOT NULL; END''')
 
+    # A shared note is projected into other document exports; keep their archives fresh.
+    for event, prefix in [('INSERT', 'NEW'), ('UPDATE', 'NEW'), ('DELETE', 'OLD')]:
+        trigger = f'archive_shared_notes_{event.lower()}'
+        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        conn.execute(f"""CREATE TRIGGER {trigger} AFTER {event} ON notes
+            WHEN {prefix}.shared_node_id IS NOT NULL BEGIN
+            INSERT OR IGNORE INTO archive_dirty(document_id) SELECT id FROM documents;
+        END""")
+        trigger = f'archive_shared_note_citations_{event.lower()}'
+        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        conn.execute(f"""CREATE TRIGGER {trigger} AFTER {event} ON note_citations
+            WHEN EXISTS (SELECT 1 FROM notes WHERE id={prefix}.note_id AND shared_node_id IS NOT NULL) BEGIN
+            INSERT OR IGNORE INTO archive_dirty(document_id) SELECT id FROM documents;
+        END""")
+
+    for table in ('nodes', 'messages'):
+        for event, prefix in [('INSERT', 'NEW'), ('UPDATE', 'NEW'), ('DELETE', 'OLD')]:
+            expression = f"{prefix}.id" if table == 'nodes' else f"{prefix}.node_id"
+            trigger = f'archive_shared_{table}_{event.lower()}'
+            conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.execute(f"""CREATE TRIGGER {trigger} AFTER {event} ON {table} BEGIN
+                INSERT INTO archive_dirty(document_id)
+                SELECT DISTINCT s.target_document_id FROM shared_citation_threads s
+                JOIN nodes root ON root.id=s.node_id JOIN nodes changed ON changed.id={expression}
+                WHERE root.document_id=changed.document_id AND NOT EXISTS
+                  (SELECT 1 FROM archive_dirty d WHERE d.document_id=s.target_document_id);
+                END""")
+    for event, prefix in [('INSERT','NEW'), ('DELETE','OLD')]:
+        trigger = f'archive_shared_links_{event.lower()}'
+        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        conn.execute(f"""CREATE TRIGGER {trigger} AFTER {event} ON shared_citation_threads BEGIN
+            INSERT INTO archive_dirty(document_id) SELECT {prefix}.target_document_id
+            WHERE NOT EXISTS (SELECT 1 FROM archive_dirty WHERE document_id={prefix}.target_document_id);
+            INSERT INTO archive_dirty(document_id) SELECT n.document_id FROM nodes n
+            WHERE n.id={prefix}.node_id AND NOT EXISTS (SELECT 1 FROM archive_dirty WHERE document_id=n.document_id);
+        END""")
+
 
 def _record(conn: sqlite3.Connection, doc_id: str) -> dict | None:
     row = conn.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
@@ -76,12 +113,14 @@ def _record(conn: sqlite3.Connection, doc_id: str) -> dict | None:
         return None
     def rows(sql, args=(doc_id,)):
         return [dict(row) for row in conn.execute(sql, args)]
-    return {'format': 1, 'document': dict(row),
+    has_shared_notes = conn.execute('SELECT 1 FROM notes WHERE document_id=? AND shared_node_id IS NOT NULL LIMIT 1', (doc_id,)).fetchone()
+    return {'format': 3 if has_shared_notes else 2, 'document': dict(row),
             'nodes': rows('SELECT * FROM nodes WHERE document_id=? ORDER BY depth, created_at, rowid'),
             'messages': rows('SELECT m.* FROM messages m JOIN nodes n ON n.id=m.node_id WHERE n.document_id=? ORDER BY m.rowid'),
             'notes': rows('SELECT * FROM notes WHERE document_id=? ORDER BY rowid'),
             'citations': rows('SELECT * FROM note_citations WHERE document_id=? ORDER BY rowid'),
-            'memberships': rows('SELECT * FROM library_documents WHERE document_id=?')}
+            'memberships': rows('SELECT * FROM library_documents WHERE document_id=?'),
+            'shared_links': rows('SELECT s.* FROM shared_citation_threads s JOIN nodes n ON n.id=s.node_id WHERE s.target_document_id=? OR n.document_id=?', (doc_id,doc_id))}
 
 
 def _save_document(conn: sqlite3.Connection, doc_id: str) -> None:
@@ -189,7 +228,10 @@ def rebuild_index(archive_root: Path, destination: Path) -> dict:
     records = []
     for file in sorted((archive_root / 'articles').glob('*/record.json')):
         if not (file.parent / '.deleted').exists():
-            records.append((file.parent, json.loads(file.read_text(encoding='utf-8'))))
+            record = json.loads(file.read_text(encoding='utf-8'))
+            if record.get('format', 1) not in (1, 2, 3):
+                raise ValueError('不支持的文章归档格式，无法安全恢复')
+            records.append((file.parent, record))
     destination.mkdir(parents=True, exist_ok=True)
     dest_db = destination / 'reading.db'
     previous = os.environ.get('READING_DB_PATH')
@@ -210,7 +252,9 @@ def rebuild_index(archive_root: Path, destination: Path) -> dict:
                 conn.execute('INSERT INTO documents(id,title,source_type,source_url,pdf_filename,extracted_text,html_content,page_count,joint_reading,created_at,updated_at) VALUES (:id,:title,:source_type,:source_url,:pdf_filename,:extracted_text,:html_content,:page_count,:joint_reading,:created_at,:updated_at)', doc)
                 conn.executemany('INSERT INTO nodes(id,document_id,parent_id,parent_message_id,source_kind,quote_text,quote_meta_json,title,depth,is_open,created_at) VALUES (:id,:document_id,:parent_id,:parent_message_id,:source_kind,:quote_text,:quote_meta_json,:title,:depth,:is_open,:created_at)', record['nodes'])
                 conn.executemany('INSERT INTO messages(id,node_id,role,content,created_at) VALUES (:id,:node_id,:role,:content,:created_at)', record['messages'])
-                conn.executemany('INSERT INTO notes(id,document_id,title,content,created_at,updated_at) VALUES (:id,:document_id,:title,:content,:created_at,:updated_at)', record['notes'])
+                for note in record['notes']:
+                    note.setdefault('shared_node_id', None)
+                conn.executemany('INSERT INTO notes(id,document_id,title,content,created_at,updated_at,shared_node_id) VALUES (:id,:document_id,:title,:content,:created_at,:updated_at,:shared_node_id)', record['notes'])
                 conn.executemany('INSERT INTO note_citations(id,note_id,document_id,node_id,message_id,source_kind,quote_text,quote_meta_json,created_at) VALUES (:id,:note_id,:document_id,:node_id,:message_id,:source_kind,:quote_text,:quote_meta_json,:created_at)', record['citations'])
                 conn.executemany('INSERT INTO library_documents(library_id,document_id,relative_path,digest) VALUES (:library_id,:document_id,:relative_path,:digest)', record['memberships'])
                 pdf = folder / 'source.pdf'
@@ -223,6 +267,16 @@ def rebuild_index(archive_root: Path, destination: Path) -> dict:
                     web_dir = destination / 'webpages'
                     web_dir.mkdir(exist_ok=True)
                     _atomic_bytes(web_dir / f"{doc['id']}.html", webpage.read_bytes())
+            links = {}
+            for _, record in records:
+                for link in record.get('shared_links', []):
+                    link = {**link, 'batch_id': link.get('batch_id')}
+                    key = link['node_id']
+                    if key in links and links[key] != link:
+                        raise ValueError('共享对话归档存在冲突，不能安全恢复')
+                    links[key] = link
+            for link in links.values():
+                conn.execute('INSERT INTO shared_citation_threads(node_id,target_document_id,created_at) VALUES (:node_id,:target_document_id,:created_at)', link)
         return {'documents': len(records), 'database': str(dest_db)}
     finally:
         if previous is None:

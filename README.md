@@ -47,6 +47,7 @@ Create local libraries, organize existing readings by dragging or selection, and
   - **Non-Jumping Streaming Scroll**: Scrolling up or clicking the chat area during streaming immediately locks your reading position, with a floating **Back to bottom** pill.
   - **Bilingual UI & Export (`EN` / `中文`)**: One-click language toggle in the top bar, including built-in English & Chinese default critical-reading prompts and bilingual Markdown exports.
   - **`⌘+Enter` / `Ctrl+Enter`** to send (`Enter` inserts a newline).
+- **Citation follow-up**: Find or supply a cited paper as a PDF or webpage, then create separate shared discussions and answers for each cited paper. Each referenced paper becomes a new reading in Unfiled by default; a different library can be selected. Notes created from shared conversation text are shared between the corresponding papers; private notes remain local. Full-text retrieval can be incomplete and PDF images are not sent to the model; search queries sent to Crossref and content sent to the model are subject to those services. Shared discussions can be extended with additional citations; individual deletion of shared branches is not yet supported.
 - **Structured Markdown Preview, Copy & Export**:
   - Opens a preview modal (**Markdown Source** & **Rendered Preview** tabs) with **One-Click Copy Full MD** and **Download `.md`**.
   - Marks exact quoted spans directly inside parent replies (`「...」[↳ Branch X · LY]` or multi-line/table start–end fences), preserves clean LaTeX math, cites exact parent turn numbers, and keeps the heading outline strictly aligned to your Question Tree.
@@ -140,6 +141,7 @@ To rebuild the index into a new destination, stop the app and run `cd backend &&
   - **原地编辑并重新生成**：主对话和所有扩展窗口中已发送的提问均可随时编辑并流式重生成；
   - **流式防跳动阅读**：生成过程中向上滚动或点击消息区立即锁定视角，右下角提供「回到底部」悬浮按钮；
   - **中英双语界面与提示词**：顶部栏一键切换 `EN / 中文`，支持 `⌘+Enter` / `Ctrl+Enter` 发送（`Enter` 换行）。
+- **引用论文追问**：查找引用文献或提供 PDF、网页后，可以为每篇论文创建共享追问。每篇引用论文默认创建在未归档阅读中，也可选择其他阅读库；每篇引用会单独生成一份追问和回答，并可在相关论文中查看和继续。共享对话选中文字创建的笔记在关联文章中共享，私有笔记仍只属于当前文章。正文提取可能不完整，PDF 图片不会发送给模型；Crossref 搜索与模型请求会分别向对应服务发送查询或上下文；共享追问可以继续关联引用论文；目前不能单独删除共享树中的分支。
 - **带双向引用标记的 Markdown 导出与预览**：
   - 点击「导出 Markdown」弹出预览窗（支持切换 **Markdown 源码 / 渲染预览**），提供**一键复制完整 MD** 与下载 `.md` 文件；
   - 自动在上一层被引用处插入精准内联标记或完整段落/表格起止标注框、标明父层轮次、还原干净 LaTeX 公式，并保持大纲层级 100% 对应你的提问树。

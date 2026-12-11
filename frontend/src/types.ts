@@ -22,6 +22,8 @@ export interface ChatMessage {
 }
 
 export interface TreeNode {
+  shared_target_id?: string;
+  shared_target_title?: string;
   id: string;
   document_id: string;
   parent_id: string | null;

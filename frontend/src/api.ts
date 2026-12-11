@@ -36,6 +36,19 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  verifyCitationPdf: (docId:string, citation:string, expectedTitle:string, file:File) => {
+    const body = new FormData(); body.append('citation',citation); body.append('expected_title',expectedTitle); body.append('file',file);
+    return jsonFetch<{reference:string;candidate:{titles:{value:string;source:string}[];first_page_dois:string[]};comparison:{status:string;evidence:string}}>(`/api/documents/${docId}/citations/verify-pdf`, {method:'POST',body});
+  },
+
+  verifyCitationDocument: (docId:string, citation:string, target_document_id:string, expected_title:string) => jsonFetch<{reference:string;candidate_title:string;source_text_available:boolean;comparison:{status:string;evidence:string}}>(`/api/documents/${docId}/citations/verify-document`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({citation,target_document_id,expected_title})}),
+  createSharedCitations: (docId:string, body:{target_document_ids:string[];parent_id:string;parent_message_id?:string;source_kind:'message'|'pdf';quote_text:string;quote_meta?:QuoteMeta;title:string}) => jsonFetch<{nodes:TreeNode[]}>(`/api/documents/${docId}/shared-citations`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),
+  createSharedCitation: (docId:string, body:{target_document_id:string;parent_id:string;parent_message_id?:string;source_kind:'message'|'pdf';quote_text:string;quote_meta?:QuoteMeta;title:string}) => jsonFetch<TreeNode>(`/api/documents/${docId}/shared-citation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),
+
+  resolveCitation: (docId:string, query:string) => jsonFetch<{reference:string|null}>(`/api/documents/${docId}/citations/resolve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})}),
+
+  searchCitations: (query:string) => jsonFetch<{results:{title:string;authors:string[];year:number|null;doi:string;url:string}[]}>('/api/citations/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})}),
+
   getAuthStatus: (refresh = false) =>
     jsonFetch<AuthStatus>(`/api/auth/status${refresh ? '?refresh=true' : ''}`),
 
@@ -57,6 +70,7 @@ export const api = {
   },
 
   listLibraries: () => jsonFetch<{id:string;name:string;system_unfiled:boolean}[]>('/api/libraries'),
+  addDocumentToLibrary: (libraryId:string, documentId:string) => jsonFetch<unknown>(`/api/libraries/${encodeURIComponent(libraryId)}/documents/batch`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({document_ids:[documentId]})}),
   updateReadingContext: (docId:string, joint_reading:boolean, library_id?:string) =>
     jsonFetch<DocumentFull>(`/api/documents/${docId}/reading-context`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({joint_reading, library_id:library_id || undefined})}),
 

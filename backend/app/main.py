@@ -18,6 +18,8 @@ from . import gdrive
 from . import libraries
 from . import storage
 from . import providers
+from . import citation_search
+from . import citation_match
 from .config import (
     DEFAULT_READING_PROMPT,
     DEFAULT_READING_PROMPT_EN,
@@ -101,6 +103,16 @@ class ProviderUpdate(BaseModel):
     clear_api_key: bool = False
 
 
+class CitationLookupRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+
+
+class CitationDocumentCheck(BaseModel):
+    citation: str = Field(..., min_length=1, max_length=500)
+    target_document_id: str
+    expected_title: str = Field('', max_length=500)
+
+
 class UrlIngestRequest(BaseModel):
     url: str = Field(..., min_length=3)
 
@@ -117,6 +129,14 @@ class CreateNodeRequest(BaseModel):
     quote_text: str = Field(..., min_length=1)
     quote_meta: Optional[dict[str, Any]] = None
     title: Optional[str] = None
+
+
+class SharedCitationRequest(CreateNodeRequest):
+    target_document_id: str
+
+
+class SharedCitationsRequest(CreateNodeRequest):
+    target_document_ids: list[str] = Field(..., min_length=1, max_length=20)
 
 
 class UpdateNodeRequest(BaseModel):
@@ -362,6 +382,82 @@ def put_provider(body: ProviderUpdate):
         return providers.update(body.provider, body.base_url, body.model, body.api_key, body.clear_api_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/documents/{doc_id}/citations/resolve")
+def resolve_citation_reference(doc_id: str, body: CitationLookupRequest):
+    doc = db.get_document_row(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    reference = citation_match.locate_numbered_reference(doc.get('extracted_text', ''), body.query)
+    return {"reference": reference}
+
+
+@app.post("/api/documents/{doc_id}/citations/verify-pdf")
+async def verify_citation_pdf(doc_id: str, citation: str = Form(..., max_length=500), expected_title: str = Form("", max_length=500), file: UploadFile = File(...)):
+    doc = db.get_document_row(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    data = await file.read(20 * 1024 * 1024 + 1)
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="用于核对的 PDF 超过 20 MB")
+    try:
+        clues = citation_match.inspect_pdf(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    reference = citation_match.locate_numbered_reference(doc.get('extracted_text', ''), citation) or citation
+    expected_doi = citation_match.normalize_doi(reference) or ''
+    titles = clues['titles']
+    # A DOI appearing on the first page may itself be a reference, not the PDF's identifier.
+    doi_clues = clues['first_page_dois']
+    if expected_doi and expected_doi in doi_clues:
+        comparison = {'status': 'probable_match', 'evidence': 'first_page_doi', 'expected': expected_doi, 'candidate': expected_doi}
+    elif expected_doi and len(doi_clues) == 1:
+        comparison = {'status': 'mismatch', 'evidence': 'first_page_doi_unverified', 'expected': expected_doi, 'candidate': doi_clues[0]}
+    else:
+        comparison = citation_match.compare(expected_title=expected_title, candidate_title=titles[0]['value'] if titles else '')
+    if comparison['status'] == 'uncertain' and titles:
+        candidate_title = citation_match.normalize_title(titles[0]['value'])
+        if len(candidate_title) >= 12 and candidate_title in citation_match.normalize_title(reference):
+            comparison = {'status':'probable_match', 'evidence':'reference_title', 'expected':reference, 'candidate':titles[0]['value']}
+    return {'reference': reference, 'candidate': clues, 'comparison': comparison}
+
+
+@app.post("/api/documents/{doc_id}/citations/verify-document")
+def verify_citation_document(doc_id: str, body: CitationDocumentCheck):
+    source = db.get_document_row(doc_id)
+    candidate = db.get_document_row(body.target_document_id)
+    if not source or not candidate:
+        raise HTTPException(status_code=404, detail='论文不存在')
+    reference = citation_match.locate_numbered_reference(source.get('extracted_text',''), body.citation) or body.citation
+    expected_doi = citation_match.normalize_doi(reference) or ''
+    url = candidate.get('source_url') or ''
+    candidate_doi = citation_match.normalize_doi(url) if url.startswith(('https://doi.org/', 'http://doi.org/', 'https://dx.doi.org/')) else None
+    title = candidate['title']
+    result = citation_match.compare(expected_doi=expected_doi, candidate_doi=candidate_doi or '', expected_title=body.expected_title, candidate_title=title)
+    if result['status'] == 'uncertain' and expected_doi and not candidate_doi:
+        first_page = (candidate.get('extracted_text') or '').split('--- Page 2 ---')[0][:12000]
+        clues = list(dict.fromkeys(filter(None, (citation_match.normalize_doi(m.group()) for m in citation_match.DOI.finditer(first_page)))))
+        if expected_doi in clues:
+            result = {'status':'probable_match', 'evidence':'first_page_doi', 'expected':expected_doi, 'candidate':expected_doi}
+        elif len(clues) == 1:
+            result = {'status':'mismatch', 'evidence':'first_page_doi_unverified', 'expected':expected_doi, 'candidate':clues[0]}
+    if result['status'] == 'uncertain' and citation_match.normalize_title(title) and len(citation_match.normalize_title(title)) >= 12 and citation_match.normalize_title(title) in citation_match.normalize_title(reference):
+        result = {'status':'probable_match', 'evidence':'reference_title', 'expected':reference, 'candidate':title}
+    extracted = (candidate.get('extracted_text') or '').strip()
+    source_text_available = bool(extracted) and not extracted.startswith(('(未能从', '(该网页未能'))
+    return {'reference':reference, 'candidate_title':title, 'candidate_url':url, 'source_text_available':source_text_available, 'comparison':result}
+
+
+@app.post("/api/citations/search")
+async def search_citation(body: CitationLookupRequest):
+    try:
+        return {"results": await citation_search.search(body.query)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Citation metadata lookup failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="引用检索暂时不可用，请手动提供论文标题或链接") from exc
 
 
 # ---------- Documents ----------
@@ -676,6 +772,23 @@ def create_node(doc_id: str, body: CreateNodeRequest):
     return node
 
 
+@app.post("/api/documents/{doc_id}/shared-citation")
+def create_shared_citation(doc_id: str, body: SharedCitationRequest):
+    try:
+        return db.create_shared_citation_branch(doc_id, body.target_document_id, body.parent_id, body.source_kind, body.quote_text, body.title or '引用论文追问', body.parent_message_id, body.quote_meta)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/documents/{doc_id}/shared-citations")
+def create_shared_citations(doc_id: str, body: SharedCitationsRequest):
+    try:
+        nodes = db.create_shared_citation_branches(doc_id, [{'id':target_id} for target_id in body.target_document_ids], body.parent_id, body.source_kind, body.quote_text, body.title or '引用论文追问', body.parent_message_id, body.quote_meta)
+        return {"nodes":nodes}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.patch("/api/nodes/{node_id}")
 def patch_node(node_id: str, body: UpdateNodeRequest):
     node = db.update_node(node_id, is_open=body.is_open, title=body.title)
@@ -695,6 +808,10 @@ def remove_node(node_id: str):
     return {"deleted": True, "id": node_id}
 
 
+def _reading_context(doc_id: str, node_id: str, prompt: str) -> str:
+    return "\n".join(part for part in (libraries.context(doc_id, prompt), db.shared_citation_context(node_id)) if part)
+
+
 def _sse(event_type: str, payload: dict[str, Any]) -> str:
     data = {"type": event_type, **payload}
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -710,14 +827,14 @@ async def stream_chat(node_id: str, body: ChatRequest):
     settings = db.get_settings()
     model = settings.get("gemini_model", "")
     # Build context BEFORE inserting new user message so it appears cleanly in <current_user_question>
-    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, libraries.context(doc["id"], body.prompt))
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, _reading_context(doc["id"], node_id, body.prompt))
 
     # Save user message immediately
     user_msg = db.add_message(node_id, "user", body.prompt.strip())
 
     # If this is the first question in a branch node and title was just the quote excerpt, refine title from question
     current_node = ancestor_chain[-1]
-    if current_node["depth"] > 0 and len(current_node.get("messages", [])) == 0:
+    if current_node["depth"] > 0 and len(current_node.get("messages", [])) == 0 and ' · ' not in current_node.get("title", ""):
         q_clean = " ".join(body.prompt.strip().split())
         if q_clean:
             new_title = (q_clean[:34] + "…") if len(q_clean) > 34 else q_clean
@@ -764,7 +881,7 @@ async def edit_message_and_regenerate(node_id: str, message_id: str, body: ChatR
 
     settings = db.get_settings()
     model = settings.get("gemini_model", "")
-    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, libraries.context(doc["id"], body.prompt))
+    full_payload = build_hierarchical_context(doc, ancestor_chain, body.prompt, _reading_context(doc["id"], node_id, body.prompt))
 
     async def event_generator():
         yield _sse("edited_messages", {"messages": remaining_messages, "title": updated_title})
@@ -829,14 +946,17 @@ def delete_note_endpoint(note_id: str):
 
 @app.post("/api/notes/{note_id}/citations")
 def add_citation_endpoint(note_id: str, body: CitationPayload):
-    note = db.add_citation_to_note(
-        note_id=note_id,
-        source_kind=body.source_kind,
-        quote_text=body.quote_text,
-        node_id=body.node_id,
-        message_id=body.message_id,
-        quote_meta=body.quote_meta,
-    )
+    try:
+        note = db.add_citation_to_note(
+            note_id=note_id,
+            source_kind=body.source_kind,
+            quote_text=body.quote_text,
+            node_id=body.node_id,
+            message_id=body.message_id,
+            quote_meta=body.quote_meta,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not note:
         raise HTTPException(status_code=404, detail="笔记不存在")
     return note

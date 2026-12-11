@@ -21,6 +21,7 @@ interface PdfPageViewProps {
   onClickBranch: (nodeId: string) => void;
   onClickNoteCitation: (noteId: string, citationId: string) => void;
   registerPageRef: (page: number, el: HTMLDivElement | null) => void;
+  onNavigatePdf: (destination: string | unknown[]) => void;
 }
 
 const PdfPageView: React.FC<PdfPageViewProps> = ({
@@ -35,11 +36,13 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
   onClickBranch,
   onClickNoteCitation,
   registerPageRef,
+  onNavigatePdf,
 }) => {
   const { t } = useI18n();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const [links, setLinks] = useState<Array<{ rect: number[]; url?: string; dest?: string | unknown[] }>>([]);
   const [size, setSize] = useState<{ width: number; height: number }>({ width: 600, height: 800 });
 
   useEffect(() => {
@@ -57,6 +60,14 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
 
       const viewport = page.getViewport({ scale });
       setSize({ width: viewport.width, height: viewport.height });
+      // PDF.js renders selectable text separately from link annotations.
+      try {
+        const annotations = await page.getAnnotations({ intent: 'display' });
+        if (cancelled) return;
+        setLinks(annotations.filter((a) => a.subtype === 'Link' && (a.url || a.dest)).map((a) => ({
+          rect: viewport.convertToViewportRectangle(a.rect), url: a.url, dest: a.dest,
+        })));
+      } catch { setLinks([]); }
 
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -151,6 +162,17 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
       <span className="pdf-page-num">P.{pageNumber}</span>
       <canvas ref={canvasRef} />
       <div ref={textLayerRef} className="pdf-text-layer" />
+      <div className="pdf-links-layer">
+        {links.map((link, index) => {
+          const [x1, y1, x2, y2] = link.rect;
+          const safeUrl = link.url && /^https?:\/\//i.test(link.url) ? link.url : undefined;
+          if (!safeUrl && !link.dest) return null;
+          return <a key={index} className="pdf-link" href={safeUrl || '#'} target={safeUrl ? '_blank' : undefined}
+            rel={safeUrl ? 'noopener noreferrer' : undefined} title={safeUrl || 'Go to reference'}
+            style={{ left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) }}
+            onClick={(e) => { e.stopPropagation(); if (!safeUrl && link.dest) { e.preventDefault(); onNavigatePdf(link.dest); } }} />;
+        })}
+      </div>
       <div className="pdf-highlights-layer">
         {highlights.map((node) =>
           (node.quote_meta?.rects || []).map((rect, idx) => (
@@ -202,6 +224,7 @@ interface DocumentPaneProps {
   focusedNodeId: string | null;
   activeCitationId: string | null;
   jumpToPage: { page: number; seq: number } | null;
+  jumpToReference: { number: string; seq: number } | null;
   onSelectPdfText: (selection: Omit<PendingBranchSelection, 'parentNodeId'>) => void;
   onClickBranch: (nodeId: string) => void;
   onClickNoteCitation: (noteId: string, citationId: string) => void;
@@ -215,18 +238,24 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
   focusedNodeId,
   activeCitationId,
   jumpToPage,
+  jumpToReference,
   onSelectPdfText,
   onClickBranch,
   onClickNoteCitation,
   onAttachPdf,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState<number>(0);
   const [scale, setScale] = useState<number>(1.15);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
   const [attachingPdf, setAttachingPdf] = useState<boolean>(false);
+  const [fallbackNotice, setFallbackNotice] = useState(false);
+  const [referenceJumpMessage, setReferenceJumpMessage] = useState('');
+  const articleRef = useRef<HTMLElement>(null);
+  const webpageFrameRef = useRef<HTMLIFrameElement>(null);
+  const userChoseViewRef = useRef(false);
   const attachInputRef = useRef<HTMLInputElement>(null);
   const [webViewMode, setWebViewMode] = useState<'webpage' | 'extracted'>(
     document.source_url ? 'webpage' : 'extracted'
@@ -235,7 +264,36 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
 
   useEffect(() => {
     setWebViewMode(document.source_url ? 'webpage' : 'extracted');
+    userChoseViewRef.current = false;
+    setFallbackNotice(false);
   }, [document.id, document.source_url]);
+
+  useEffect(() => {
+    if (document.source_type !== 'url' || !document.source_url || webViewMode !== 'webpage' || (document.html_content || '').length < 200) return;
+    // Some cached sites lose their responsive navigation styles and render a huge
+    // header before the article. Prefer extracted text, while leaving original view available.
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      if (userChoseViewRef.current || ++attempts > 12) { window.clearInterval(timer); return; }
+      if (attempts < 4) return; // Allow page styles to load before judging the layout.
+      try {
+        const frame = webpageFrameRef.current;
+        const frameDoc = frame?.contentDocument;
+        const frameWindow = frame?.contentWindow;
+        const header = frameDoc?.querySelector('header');
+        const main = frameDoc?.querySelector('main, [role="main"], article');
+        if (!header || !main || !frameWindow || !frameDoc?.body) return;
+        const headerRect = header.getBoundingClientRect();
+        const mainRect = main.getBoundingClientRect();
+        if (headerRect.height > Math.max(900, frameWindow.innerHeight * 1.5) && mainRect.top > frameWindow.innerHeight && (main.textContent || '').trim().length > 500) {
+          setFallbackNotice(true);
+          setWebViewMode('extracted');
+          window.clearInterval(timer);
+        }
+      } catch { /* Cross-origin or not yet loaded; keep the original view. */ }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [document.id, document.source_type, document.source_url, document.html_content, webViewMode]);
 
   const registerPageRef = useMemo(
     () => (page: number, el: HTMLDivElement | null) => {
@@ -290,6 +348,58 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [jumpToPage]);
+
+  useEffect(() => {
+    if (!jumpToReference) return;
+    let cancelled = false;
+    const number = jumpToReference.number;
+    setReferenceJumpMessage('');
+    const run = async () => {
+      let target: Element | null = null;
+      if (document.source_type === 'pdf' && pdfDoc) {
+        const linePattern = new RegExp(`^\\s*(?:\\[${number}\\]|${number}[.)])\\s+`);
+        let foundPage = 0;
+        // Search from the back, where reference lists normally occur.
+        for (let page = pdfDoc.numPages; page >= 1; page--) {
+          const content = await (await pdfDoc.getPage(page)).getTextContent();
+          if (cancelled) return;
+          const lines = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('').split('\n');
+          if (lines.some(line => linePattern.test(line))) { foundPage = page; break; }
+        }
+        if (foundPage) {
+          const wrapper = pageRefs.current.get(foundPage);
+          target = Array.from(wrapper?.querySelectorAll('.pdf-text-layer span') || []).find(el => new RegExp(`^\\s*(?:\\[${number}\\]|${number}[.)])`).test(el.textContent || '')) || wrapper || null;
+        }
+      } else {
+        const root = webViewMode === 'webpage' ? webpageFrameRef.current?.contentDocument?.body : articleRef.current;
+        if (root) {
+          // Only use lists under an explicit references heading; never guess from a body citation.
+          const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+          const heading = headings.find(el => /^(references|bibliography|参考文献)\s*$/i.test((el.textContent || '').trim()));
+          if (heading) {
+            let cursor: Element | null = heading;
+            for (let i = 0; i < 12 && cursor && !target; i++, cursor = cursor.nextElementSibling) {
+              const list: HTMLOListElement | null = cursor.matches('ol') ? cursor as HTMLOListElement : cursor.querySelector('ol');
+              if (!list) continue;
+              const start = Number(list.getAttribute('start') || '1');
+              const entries = Array.from(list.children).filter(el => el.tagName === 'LI');
+              target = entries[Number(number) - start] || null;
+            }
+          }
+        }
+      }
+      if (cancelled) return;
+      if (target) {
+        target.scrollIntoView({behavior:'smooth', block:'center'});
+        target.classList.add('source-reference-flash');
+        window.setTimeout(() => target?.classList.remove('source-reference-flash'), 2500);
+      } else {
+        setReferenceJumpMessage(lang === 'zh' ? `未能在原文中定位参考文献 [${number}]；请检查编号或手动查找。` : `Could not locate reference [${number}] in the source; check the number or find it manually.`);
+      }
+    };
+    run().catch(() => { if (!cancelled) setReferenceJumpMessage(lang === 'zh' ? `未能定位参考文献 [${number}]。` : `Could not locate reference [${number}].`); });
+    return () => { cancelled = true; };
+  }, [jumpToReference, document.id, document.source_type, pdfDoc, webViewMode, lang]);
 
   const highlightsByPage = useMemo(() => {
     const map = new Map<number, TreeNode[]>();
@@ -359,14 +469,14 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                   <button
                     type="button"
                     className={`mini-seg-btn ${webViewMode === 'webpage' ? 'active' : ''}`}
-                    onClick={() => setWebViewMode('webpage')}
+                    onClick={() => { userChoseViewRef.current = true; setWebViewMode('webpage'); }}
                   >
                     {t.originalWebpage}
                   </button>
                   <button
                     type="button"
                     className={`mini-seg-btn ${webViewMode === 'extracted' ? 'active' : ''}`}
-                    onClick={() => setWebViewMode('extracted')}
+                    onClick={() => { userChoseViewRef.current = true; setWebViewMode('extracted'); }}
                   >
                     {t.extractedText}
                   </button>
@@ -389,14 +499,37 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
         )}
       </div>
 
+      {referenceJumpMessage && <div className="reference-jump-message" role="status">{referenceJumpMessage}</div>}
       {document.source_type === 'url' && document.source_url && webViewMode === 'webpage' ? (
         <div className="web-iframe-wrap">
           <iframe
+            ref={webpageFrameRef}
             key={document.id}
             className="web-iframe"
             src={api.webpageUrl(document.id)}
             title={document.title}
-            sandbox="allow-same-origin allow-scripts allow-popups allow-forms"
+            sandbox="allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"
+            onLoad={(event) => {
+              const frameDoc = event.currentTarget.contentDocument;
+              if (!frameDoc) return;
+              frameDoc.addEventListener('click', (click) => {
+                const target = click.target as Element | null;
+                const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+                if (!anchor) return;
+                const raw = anchor.getAttribute('href') || '';
+                if (raw.startsWith('#') && raw.length > 1) {
+                  let id = raw.slice(1);
+                  try { id = decodeURIComponent(id); } catch { /* Keep literal fragment. */ }
+                  const destination = frameDoc.getElementById(id) || frameDoc.getElementsByName(id)[0];
+                  if (destination) { click.preventDefault(); destination.scrollIntoView({ behavior: 'smooth' }); }
+                  return;
+                }
+                if (/^https?:\/\//i.test(anchor.href)) {
+                  anchor.target = '_blank';
+                  anchor.rel = 'noopener noreferrer';
+                }
+              }, true);
+            }}
           />
         </div>
       ) : (
@@ -473,6 +606,15 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
                         onClickBranch={onClickBranch}
                         onClickNoteCitation={onClickNoteCitation}
                         registerPageRef={registerPageRef}
+                        onNavigatePdf={async (destination) => {
+                          try {
+                            const resolved = typeof destination === 'string' ? await pdfDoc.getDestination(destination) : destination;
+                            if (!resolved?.length) return;
+                            const ref = resolved[0];
+                            const index = typeof ref === 'number' ? ref : await pdfDoc.getPageIndex(ref);
+                            pageRefs.current.get(index + 1)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          } catch { /* Ignore invalid PDF destinations. */ }
+                        }}
                       />
                     ))}
                   </div>
@@ -480,7 +622,8 @@ export const DocumentPane: React.FC<DocumentPaneProps> = ({
               </>
             )
           ) : (
-            <article className="web-article">
+            <article ref={articleRef} className="web-article">
+              {fallbackNotice && webViewMode === 'extracted' && <div className="web-layout-notice" role="status">{lang === 'zh' ? '原网页的导航显示异常，已切换到提取正文。可在上方切回原网页。' : 'The original page navigation did not render correctly, so extracted text is shown. You can switch back above.'}</div>}
               {document.source_url && (
                 <a
                   className="web-source-link"

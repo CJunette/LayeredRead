@@ -56,7 +56,7 @@ data/
 - 比较 `documents` 的 ID 集合与 `data/library/articles/*/record.json` 中的文档 ID；检查 `archive_dirty` 是否为空，并查看服务日志中的归档失败。不要仅凭计数确认无损。
 - 对选取的文章核对原文、节点、消息、笔记、引用、库归类及 PDF/网页是否可打开。旧版未曾保存的原始文件或网页不可凭空恢复。
 - 在临时目录运行重建脚本，比较新旧数据库 `documents`、`nodes`、`messages`、`notes`、`note_citations`、`library_documents` 的记录；迁移验证不要覆盖生产数据库。
-- 新增或修改数据后，使用 `database.get_conn()` 等既有写入路径，使 dirty 触发器和提交后的 `storage.flush()` 生效。任何绕过该流程的数据库直写都需显式处理归档；涉及 schema 的变更必须同时更新 `storage._record()`、`rebuild_index()`、格式版本和兼容性测试。重建脚本目前只处理 format 1 的现有字段，不应假设它兼容未来 schema。
+- 新增或修改数据后，使用 `database.get_conn()` 等既有写入路径，使 dirty 触发器和提交后的 `storage.flush()` 生效。任何绕过该流程的数据库直写都需显式处理归档；涉及 schema 的变更必须同时更新 `storage._record()`、`rebuild_index()`、格式版本和兼容性测试。重建脚本目前支持 format 1 和 2，不应假设它兼容未来 schema。
 - 归档在数据库提交后执行；写入失败会记录日志并保留 dirty 条目供下次启动或后续写入重试，数据库提交不会被撤销。多文件更新不是整体原子事务。不要把成功响应当作外部磁盘快照已必然成功。
 
 ## 重建与备份
@@ -130,7 +130,7 @@ Stop the old server and back up the entire old `data/`, including `reading.db`, 
 
 After migration compare document ID sets against `articles/*/record.json`, inspect `archive_dirty` and logs, and check original content, nodes, messages, notes, citations, memberships and source availability. Validate recovery in an isolated destination and compare table contents, not just counts. Material that the old version never stored cannot be recovered.
 
-Archive writes happen after the SQLite commit. Failures are logged and remain in `archive_dirty` for retry; the database commit is not rolled back, and the collection of files is not updated as a single atomic transaction. Use the established `database.get_conn()` write paths and maintain archive synchronization. Schema changes must update the structured snapshot, recovery logic, format version and compatibility tests. The recovery code currently handles the present format 1 fields, not arbitrary future versions.
+Archive writes happen after the SQLite commit. Failures are logged and remain in `archive_dirty` for retry; the database commit is not rolled back, and the collection of files is not updated as a single atomic transaction. Use the established `database.get_conn()` write paths and maintain archive synchronization. Schema changes must update the structured snapshot, recovery logic, format version and compatibility tests. The recovery code currently handles formats 1 and 2, not arbitrary future versions.
 
 ## Recovery and backup
 
@@ -161,3 +161,33 @@ Restart, upgrade and index recovery must preserve the system ID and reconcile mi
 联合阅读由 `documents.joint_reading` 控制，每次提问读取当前值；开启时检索该文章所属的所有普通阅读库（不含系统未归档库）。初次导入可同时指定一个普通库和开关，再发起首次自动对话。升级旧数据库时，属于至少一个旧版已开启联合阅读库的文章会一次性继承开启状态；此后按文章独立控制，旧版库级 `joint` 字段保留用于兼容但不再控制上下文。文章归档记录和索引恢复必须保留该字段；旧格式归档缺少此字段时根据旧库设置推断。
 
 Joint reading is controlled by `documents.joint_reading` and evaluated for each question. When enabled, it retrieves from all normal libraries containing that paper, excluding the system Unfiled library. Import can assign a normal library and set the switch before the first automatic question. A one-time upgrade carries forward the enabled state for papers in any previously enabled library; subsequent changes are per paper. The legacy library `joint` field remains for compatibility but no longer controls context. Article archives and index recovery must preserve the field; legacy records without it infer the value from the old library settings.
+
+## 共享引用追问 / Shared citation discussions
+
+在追问框中可为用户提供的每篇 PDF 或网页选择目标阅读库。新阅读默认进入系统“未归档阅读”；选择普通库时，导入后通过普通归类接口加入该库，系统自动移除未归档归类。当前界面不自动核对论文身份。搜索参考文献会将查询文本发送到 Crossref。确认后的追问存储在一组真实节点和消息中，`shared_citation_threads` 将另一篇论文关联到同一追问树；另一篇论文的节点是读取时投影，不能复制生成消息或直接写投影。普通后续分支也属于共享追问树。对话上下文包含主论文和引用论文的有限正文摘录。
+
+删除原论文时，事务内先把共享追问树重新归属至存活的引用论文，再删除原论文；删除引用论文时，原论文保留共享追问树。未共享的独立对话随被删论文从数据库删除。当前为防止误删共享树，包含共享对话的分支及共享树内部的分支不能单独删除；共享追问树可以继续创建新的引用关联。候选导入后即使不建立关联，条目仍保留在未归档库，可由用户自行处理。
+
+文章结构化归档格式 2 新增 `shared_links`，两篇关联文章的记录都保存关系，重建索引时在全部文章和节点恢复后去重重建；格式 1 继续受支持。节点和消息发生变化时需将共享对方标记为待归档。重构时必须验证：唯一消息存储、两边继续追问、任一文章删除时只保留交集、未归档不变量、缺失关联文件时的安全失败和归档恢复。格式 1 的阅读器不能保证恢复格式 2 的共享关系。
+
+In a follow-up, each user-provided PDF or webpage can be assigned to a selected library. New readings default to the system Unfiled library; choosing a normal library assigns the imported document through the normal API, automatically removing Unfiled membership. The current interface does not automatically verify paper identity. Reference searches send the query to Crossref. The discussion is stored as one tree of real nodes and messages; `shared_citation_threads` associates the other paper with a read-time projection of that tree. Do not duplicate generated messages or write to a projection. Ordinary descendants are shared as part of the tree. The prompt includes bounded excerpts from the main and cited papers.
+
+Deleting the original paper moves the shared tree to the surviving cited paper in the same database transaction; deleting the cited paper leaves the shared tree with the original. Private conversations of the deleted paper are removed from the database. To protect the shared tree, a branch containing or belonging to a shared conversation cannot currently be deleted individually, but nested citation sharing inside an existing shared tree is supported. A prepared candidate remains Unfiled even if the user does not create the link.
+
+Article archive format 2 adds `shared_links` to both participating records. Recovery accepts formats 1 and 2 and reconstructs deduplicated links only after all documents and nodes exist. Changes to shared nodes or messages must mark the other paper dirty. Refactors must test single-copy messages, follow-ups on both sides, deletion preserving only the intersection, the Unfiled invariant, safe failure on missing relationships, and archive recovery. Older format 1 readers cannot be assumed to restore format 2 relationships.
+
+
+### 多篇与多层引用 / Multiple and nested citations
+
+同一次选文可分别导入多个 URL 或 PDF；每篇建立独立引用条目和共享分支，独立生成一次回答，避免把多篇文献混成一份回复。共享分支可继续创建引用分支；嵌套追问上下文包含其祖先链上相关的引用论文，按统一预算截取。删除原始所有者时，先迁移最外层共享子树，再保留子树内对其他存活论文的关联；不要逐个迁移嵌套节点导致共享关系断裂。
+
+A single selection can import multiple URLs or PDFs. Each becomes its own cited-paper entry and shared branch, generating a separate answer. Shared branches may cite further papers. A nested follow-up receives bounded context from cited papers on its ancestor path. When deleting the original owner, transfer each outermost shared subtree first and preserve links to other surviving papers; moving nested nodes separately would break their relationships.
+# 共享笔记兼容性 / Shared note compatibility
+
+共享对话中的选中文字创建一份共享笔记，在可见该对话的文章中显示；私有内容的笔记仍只属于当前文章。追加引用要求选中文字和笔记具有相同的可见范围，否则需要新建笔记。删除文章时共享笔记随共享对话保留，私有笔记遵循原删除策略；旧笔记不会自动变成共享笔记。
+
+数据库升级为 `notes` 添加可空的 `shared_node_id`，旧笔记 ID 和内容保持不变。包含共享笔记的归档采用格式 3；当前恢复工具支持格式 1、2 和 3。旧恢复工具不能安全恢复格式 3，应先升级。共享笔记更新会触发归档同步，勿直接修改生成的归档。
+
+Notes created from shared conversations have one canonical record, visible in associated papers; private notes remain local. Appended citations must have the same visibility as their note; otherwise create another note. Shared notes survive deletion alongside their conversation, while private notes follow the existing deletion policy. Existing notes are not retroactively shared.
+
+The upgrade adds nullable `notes.shared_node_id` while preserving existing note IDs and content. Archives containing shared notes use format 3; the current recovery tool accepts formats 1, 2 and 3. Older recovery tools cannot safely restore format 3 and must be upgraded. Shared-note changes trigger archive synchronization; do not edit generated archives directly.
