@@ -56,6 +56,10 @@ export const api = {
     return res.documents;
   },
 
+  listLibraries: () => jsonFetch<{id:string;name:string;system_unfiled:boolean}[]>('/api/libraries'),
+  updateReadingContext: (docId:string, joint_reading:boolean, library_id?:string) =>
+    jsonFetch<DocumentFull>(`/api/documents/${docId}/reading-context`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({joint_reading, library_id:library_id || undefined})}),
+
   getDocument: (docId: string) => jsonFetch<DocumentFull>(`/api/documents/${docId}`),
 
   uploadPdf: async (file: File): Promise<DocumentFull> => {

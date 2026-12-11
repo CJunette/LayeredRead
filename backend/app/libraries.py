@@ -122,11 +122,8 @@ def create(path, name, create_directory=False):
 
 def update(ident, joint=None, overview=None):
     library = get(ident)
-    if joint:
-        reject_system_library(ident)
     if joint is not None:
-        with db.get_conn() as c:
-            c.execute('UPDATE libraries SET joint=? WHERE id=?', (int(joint), ident))
+        raise ValueError('联合阅读已改为按文章设置，请在阅读页面切换')
     if overview is not None:
         (Path(library['path']) / OVERVIEW).write_text(overview, encoding='utf-8')
     return get(ident)
@@ -204,23 +201,28 @@ def assign_many(ident, doc_ids):
 
 def context(doc_id, query, budget=12000):
     with db.get_conn() as c:
-        libraries = [dict(r) for r in c.execute('SELECT l.* FROM libraries l JOIN library_documents ld ON ld.library_id=l.id WHERE ld.document_id=? AND l.joint=1', (doc_id,))]
+        libraries = [dict(r) for r in c.execute("SELECT l.* FROM libraries l JOIN library_documents ld ON ld.library_id=l.id JOIN documents d ON d.id=ld.document_id WHERE ld.document_id=? AND d.joint_reading=1 AND l.id != COALESCE((SELECT value FROM settings WHERE key='system_unfiled_library_id'), '')", (doc_id,))]
         candidates = []
         terms = set(re.findall(r'[a-z0-9]{3,}|[\u4e00-\u9fff]{2}', query.lower()))
         current = c.execute('SELECT title FROM documents WHERE id=?', (doc_id,)).fetchone()
         terms.update(re.findall(r'[a-z0-9]{3,}|[\u4e00-\u9fff]{2}', (current['title'] if current else '').lower()))
+        seen_chunks = set()
         for lib in libraries:
             overview = Path(lib['path']) / OVERVIEW
             if overview.is_file():
                 candidates.append((10000, f"阅读库《{lib['name']}》统筹文档", overview.read_text(encoding='utf-8')[:3000]))
             docs = c.execute('SELECT d.id,d.title,d.extracted_text FROM documents d JOIN library_documents ld ON ld.document_id=d.id WHERE ld.library_id=? AND d.id!=?', (lib['id'], doc_id)).fetchall()
             for d in docs:
-                sources = [('原文', d['extracted_text'])]
-                sources += [('笔记：'+r['title'], r['content']) for r in c.execute('SELECT title,content FROM notes WHERE document_id=?', (d['id'],))]
-                sources += [('阅读记录：'+r['title']+' / '+r['role'], r['content']) for r in c.execute('SELECT n.title,m.role,m.content FROM messages m JOIN nodes n ON n.id=m.node_id WHERE n.document_id=?', (d['id'],))]
-                for kind, content in sources:
+                sources = [('原文', d['extracted_text'], d['id'])]
+                sources += [('笔记：'+r['title'], r['content'], r['id']) for r in c.execute('SELECT id,title,content FROM notes WHERE document_id=?', (d['id'],))]
+                sources += [('阅读记录：'+r['title']+' / '+r['role'], r['content'], r['id']) for r in c.execute('SELECT m.id,n.title,m.role,m.content FROM messages m JOIN nodes n ON n.id=m.node_id WHERE n.document_id=?', (d['id'],))]
+                for kind, content, source_id in sources:
                     for start in range(0, len(content or ''), 1200):
                         chunk = content[start:start+1200]
+                        chunk_id = (d['id'], source_id, start)
+                        if chunk_id in seen_chunks:
+                            continue
+                        seen_chunks.add(chunk_id)
                         score = sum(chunk.lower().count(t) + d['title'].lower().count(t)*3 for t in terms)
                         if score:
                             candidates.append((score, f"《{d['title']}》({kind}, 文档ID {d['id']})", chunk))

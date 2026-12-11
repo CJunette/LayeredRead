@@ -62,6 +62,7 @@ def init_db() -> None:
                 extracted_text TEXT NOT NULL,
                 html_content TEXT,
                 page_count INTEGER NOT NULL DEFAULT 0,
+                joint_reading INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -117,6 +118,15 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_note_citations_doc_id ON note_citations(document_id);
             """
         )
+
+        columns = {r['name'] for r in conn.execute('PRAGMA table_info(documents)')}
+        if 'joint_reading' not in columns:
+            conn.execute('ALTER TABLE documents ADD COLUMN joint_reading INTEGER NOT NULL DEFAULT 0')
+            tables = {r['name'] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {'libraries', 'library_documents'} <= tables:
+                conn.execute("""UPDATE documents SET joint_reading=1 WHERE EXISTS (
+                    SELECT 1 FROM library_documents ld JOIN libraries l ON l.id=ld.library_id
+                    WHERE ld.document_id=documents.id AND l.joint=1)""")
 
         # Ensure default settings exist
         row = conn.execute("SELECT value FROM settings WHERE key = 'default_prompt'").fetchone()
@@ -248,7 +258,7 @@ def get_document_full(doc_id: str) -> Optional[dict[str, Any]]:
         doc_row = conn.execute(
             """
             SELECT id, title, source_type, source_url, pdf_filename, html_content,
-                   page_count, created_at, updated_at,
+                   page_count, joint_reading, created_at, updated_at,
                    length(extracted_text) AS text_length
             FROM documents WHERE id = ?
             """,
@@ -300,6 +310,7 @@ def get_document_full(doc_id: str) -> Optional[dict[str, Any]]:
             notes.append(nd)
 
         doc = dict(doc_row)
+        doc["joint_reading"] = bool(doc["joint_reading"])
         doc["nodes"] = nodes
         doc["notes"] = notes
         return doc

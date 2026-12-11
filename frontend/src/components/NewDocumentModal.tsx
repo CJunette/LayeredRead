@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileText, FileUp, Globe, Loader2, RotateCcw, StickyNote, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -9,7 +9,7 @@ interface NewDocumentModalProps {
   currentDocId?: string | null;
   currentDocTitle?: string | null;
   onClose: () => void;
-  onCreated: (doc: DocumentFull, initialPrompt: string, autoRead: boolean) => void;
+  onCreated: (doc: DocumentFull, initialPrompt: string, autoRead: boolean, jointReading: boolean, libraryId: string) => void;
   onNotesImported?: (updatedDoc: DocumentFull) => void;
 }
 
@@ -21,7 +21,12 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   onCreated,
   onNotesImported,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const [jointReading, setJointReading] = useState(false);
+  const [libraryId, setLibraryId] = useState('');
+  const [libraries, setLibraries] = useState<{id:string;name:string;system_unfiled:boolean}[]>([]);
+  const [libraryError, setLibraryError] = useState(false);
+  useEffect(() => { api.listLibraries().then(setLibraries).catch(() => setLibraryError(true)); }, []);
   const [tab, setTab] = useState<'file' | 'url' | 'text' | 'restore'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -57,15 +62,15 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
       if (tab === 'file') {
         if (!selectedFile) throw new Error(t.errNoFile);
         doc = await api.uploadPdf(selectedFile);
-        onCreated(doc, prompt.trim() || defaultPrompt, autoRead);
+        onCreated(doc, prompt.trim() || defaultPrompt, autoRead, jointReading, libraryId);
       } else if (tab === 'url') {
         if (!url.trim()) throw new Error(t.errNoUrl);
         doc = await api.ingestUrl(url.trim());
-        onCreated(doc, prompt.trim() || defaultPrompt, autoRead);
+        onCreated(doc, prompt.trim() || defaultPrompt, autoRead, jointReading, libraryId);
       } else if (tab === 'text') {
         if (!rawContent.trim()) throw new Error(t.errNoText);
         doc = await api.ingestText(rawContent.trim(), rawTitle.trim());
-        onCreated(doc, prompt.trim() || defaultPrompt, autoRead);
+        onCreated(doc, prompt.trim() || defaultPrompt, autoRead, jointReading, libraryId);
       } else {
         if (!readingMdFile) throw new Error(t.errNoRestoreMd);
         doc = await api.importMarkdown({
@@ -74,7 +79,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
           pdfFile: restorePdfFile,
           refetchSource,
         });
-        onCreated(doc, '', false);
+        onCreated(doc, '', false, jointReading, libraryId);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed');
@@ -420,6 +425,16 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
               </div>
             )}
 
+            <div>
+              <label className="field-label">{lang === 'zh' ? '归入阅读库（可选）' : 'Reading library (optional)'}</label>
+              <select className="text-input" value={libraryId} onChange={e=>setLibraryId(e.target.value)}>
+                <option value="">{lang === 'zh' ? '未归档阅读' : 'Unfiled'}</option>
+                {libraries.filter(l=>!l.system_unfiled).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+              {libraryError && <small>{lang === 'zh' ? '读取阅读库失败，请稍后再试。' : 'Could not load libraries.'}</small>}
+            </div>
+            <label style={{display:'flex',alignItems:'center',gap:8,fontSize:13}}><input type="checkbox" checked={jointReading} onChange={e=>setJointReading(e.target.checked)} />{lang === 'zh' ? '为这篇文章开启联合阅读' : 'Enable joint reading for this paper'}</label>
+            <small style={{color:'var(--text-muted)'}}>{lang === 'zh' ? '选择阅读库后，首次自动阅读也会检索该库的相关资料；未归档阅读不会关联其他未归档文章。' : 'Select a library to include its related material in the first automatic reading. Unfiled readings are not combined.'}</small>
             {tab !== 'restore' && (
               <>
                 <div>

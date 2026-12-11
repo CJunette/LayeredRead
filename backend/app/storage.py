@@ -204,7 +204,10 @@ def rebuild_index(archive_root: Path, destination: Path) -> dict:
             conn.executemany('INSERT INTO libraries(id,path,name,joint) VALUES (:id,:path,:name,:joint)', catalog['libraries'])
             for folder, record in records:
                 doc = record['document']
-                conn.execute('INSERT INTO documents(id,title,source_type,source_url,pdf_filename,extracted_text,html_content,page_count,created_at,updated_at) VALUES (:id,:title,:source_type,:source_url,:pdf_filename,:extracted_text,:html_content,:page_count,:created_at,:updated_at)', doc)
+                if 'joint_reading' not in doc:
+                    enabled_libraries = {lib['id'] for lib in catalog['libraries'] if lib.get('joint')}
+                    doc['joint_reading'] = int(any(m['library_id'] in enabled_libraries for m in record.get('memberships', [])))
+                conn.execute('INSERT INTO documents(id,title,source_type,source_url,pdf_filename,extracted_text,html_content,page_count,joint_reading,created_at,updated_at) VALUES (:id,:title,:source_type,:source_url,:pdf_filename,:extracted_text,:html_content,:page_count,:joint_reading,:created_at,:updated_at)', doc)
                 conn.executemany('INSERT INTO nodes(id,document_id,parent_id,parent_message_id,source_kind,quote_text,quote_meta_json,title,depth,is_open,created_at) VALUES (:id,:document_id,:parent_id,:parent_message_id,:source_kind,:quote_text,:quote_meta_json,:title,:depth,:is_open,:created_at)', record['nodes'])
                 conn.executemany('INSERT INTO messages(id,node_id,role,content,created_at) VALUES (:id,:node_id,:role,:content,:created_at)', record['messages'])
                 conn.executemany('INSERT INTO notes(id,document_id,title,content,created_at,updated_at) VALUES (:id,:document_id,:title,:content,:created_at,:updated_at)', record['notes'])

@@ -6,6 +6,9 @@ import type { AuthStatus, DocumentSummary } from '../types';
 interface TopBarProps {
   documents: DocumentSummary[];
   currentDocId: string | null;
+  jointReading: boolean;
+  jointBusy: boolean;
+  onToggleJoint: (enabled:boolean) => void;
   authStatus: AuthStatus | null;
   currentModel: string;
   notesCount: number;
@@ -24,6 +27,9 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   documents,
   currentDocId,
+  jointReading,
+  jointBusy,
+  onToggleJoint,
   authStatus,
   currentModel,
   notesCount,
@@ -86,6 +92,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="topbar-right">
+        <button className={`btn ${jointReading ? 'btn-emerald-soft' : ''}`} disabled={!currentDocId || jointBusy} aria-pressed={jointReading} onClick={() => onToggleJoint(!jointReading)} title={lang === 'zh' ? '为当前文章启用或关闭同库资料检索；下次提问生效' : 'Toggle related-library context for this paper; applies to the next question'}>{lang === 'zh' ? `联合阅读：${jointReading ? '开' : '关'}` : `Joint reading: ${jointReading ? 'On' : 'Off'}`}</button>
         {models.length > 0 && (
           <div className="model-select-wrap" title={t.modelSelectTitle}>
             <Cpu size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />

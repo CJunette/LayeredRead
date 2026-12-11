@@ -202,6 +202,11 @@ def put_settings(body: SettingsUpdate):
     return db.update_settings(default_prompt=body.default_prompt, gemini_model=body.gemini_model)
 
 
+class ReadingContextUpdate(BaseModel):
+    joint_reading: bool
+    library_id: Optional[str] = None
+
+
 class LibraryCreate(BaseModel):
     path: str
     name: str = ""
@@ -528,6 +533,20 @@ async def attach_pdf_endpoint(doc_id: str, file: UploadFile = File(...)):
     if not updated:
         raise HTTPException(status_code=404, detail="文档不存在")
     return updated
+
+
+@app.patch("/api/documents/{doc_id}/reading-context")
+def set_reading_context(doc_id: str, body: ReadingContextUpdate):
+    with db.get_conn() as conn:
+        if not conn.execute('SELECT 1 FROM documents WHERE id=?', (doc_id,)).fetchone():
+            raise HTTPException(status_code=404, detail='文档不存在')
+        if body.library_id:
+            system = conn.execute("SELECT value FROM settings WHERE key='system_unfiled_library_id'").fetchone()
+            if (system and system['value'] == body.library_id) or not conn.execute('SELECT 1 FROM libraries WHERE id=?', (body.library_id,)).fetchone():
+                raise HTTPException(status_code=400, detail='目标阅读库不存在或无法手动归类')
+            conn.execute('INSERT OR IGNORE INTO library_documents(library_id,document_id) VALUES (?,?)', (body.library_id, doc_id))
+        conn.execute('UPDATE documents SET joint_reading=? WHERE id=?', (int(body.joint_reading), doc_id))
+    return db.get_document_full(doc_id)
 
 
 @app.get("/api/documents/{doc_id}")

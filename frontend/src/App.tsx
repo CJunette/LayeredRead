@@ -31,6 +31,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>({ default_prompt: '', gemini_model: '' });
 
   const [showLibrary, setShowLibrary] = useState(false);
+  const [jointBusy, setJointBusy] = useState(false);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [exportModalMode, setExportModalMode] = useState<'reading' | 'notes' | null>(null);
@@ -360,7 +361,7 @@ export default function App() {
   );
 
   const handleDocumentCreated = useCallback(
-    async (doc: DocumentFull, initialPrompt: string, autoRead: boolean) => {
+    async (doc: DocumentFull, initialPrompt: string, autoRead: boolean, jointReading: boolean, libraryId: string) => {
       setShowNewModal(false);
       setCurrentDoc(doc);
       setFocusedNodeId(null);
@@ -368,9 +369,17 @@ export default function App() {
       setNoteWindowOpen(false);
       setActiveNoteId(null);
       setActiveCitationId(null);
+      const root = doc.nodes.find((n) => n.parent_id === null);
+      try {
+        const configured = await api.updateReadingContext(doc.id, jointReading, libraryId);
+        setCurrentDoc(prev => prev?.id === doc.id ? configured : prev);
+      } catch (err) {
+        if (root) setErrorByNode(prev => ({...prev, [root.id]: err instanceof Error ? err.message : String(err)}));
+        await refreshDocumentsList();
+        return;
+      }
       await refreshDocumentsList();
       if (autoRead) {
-        const root = doc.nodes.find((n) => n.parent_id === null);
         if (root) {
           handleSendMessage(root.id, initialPrompt);
         }
@@ -683,6 +692,16 @@ export default function App() {
       <TopBar
         documents={documents}
         currentDocId={currentDoc?.id || null}
+        jointReading={!!currentDoc?.joint_reading}
+        jointBusy={jointBusy}
+        onToggleJoint={async (enabled) => {
+          if (!currentDoc) return;
+          const id = currentDoc.id;
+          setJointBusy(true);
+          try { const updated = await api.updateReadingContext(id, enabled); setCurrentDoc(prev => prev?.id === id ? {...prev, joint_reading: updated.joint_reading} : prev); }
+          catch (err) { window.alert(err instanceof Error ? err.message : String(err)); }
+          finally { setJointBusy(false); }
+        }}
         authStatus={authStatus}
         currentModel={settings.gemini_model}
         notesCount={docNotes.length}

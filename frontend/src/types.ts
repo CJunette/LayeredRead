@@ -70,6 +70,7 @@ export interface DocumentNote {
 }
 
 export interface DocumentFull {
+  joint_reading: boolean;
   id: string;
   title: string;
   source_type: 'pdf' | 'url';

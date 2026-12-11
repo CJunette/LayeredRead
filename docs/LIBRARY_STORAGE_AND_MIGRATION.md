@@ -30,7 +30,7 @@ data/
 - 文章资料保存在共享的 `articles/` 中，库内文章通过数据库里的成员关系引用。将已有阅读加入一个库不会移动原文，也不会在该库文件夹里创建文章目录；一篇阅读可属于多个库。
 - `record.json` 是结构化恢复材料；`reading.md`、`notes.md`、`profile.md` 和 `article.txt` 是应用生成的查看文件。对生成文件的外部编辑不会导入数据库，后续保存可能覆盖这些编辑。仅有 Markdown 不足以保证完整、无损还原所有 ID 和引用。
 - `source.pdf`、`source.html` 只在对应旧副本或缓存可用时生成。它们并不保证涵盖每一种导入文件的原始字节；请保留自己的原文件。现有实现仍使用 `data/pdfs/` 和 `data/webpages/` 提供服务，迁移后不能仅凭存在 articles 副本就删除这些目录。
-- `catalog.json` 记录设置、各库 ID、名称、路径及联合阅读开关；文章成员关系在各文章的 `record.json` 中。运行时仍从数据库读取，重建索引时依赖 `catalog.json`。修改或删除它不会立即整理你的文件，也不能用于管理文件夹；删除会损害恢复能力。它是自动生成的快照，后续数据库修改可能重写它。
+- `catalog.json` 记录设置、各库 ID、名称、路径及旧版库级联合阅读字段；文章成员关系在各文章的 `record.json` 中。运行时仍从数据库读取，重建索引时依赖 `catalog.json`。修改或删除它不会立即整理你的文件，也不能用于管理文件夹；删除会损害恢复能力。它是自动生成的快照，后续数据库修改可能重写它。
 - `pre-migration-reading.db` 是首次迁移前的数据库备份，只生成一次，不随新阅读更新；它不是当前数据库，不参与日常扫描，也不是持续备份。保留或另行备份它即可。它不包含单独的 PDF 或网页文件。
 - `.layeredread-library.json` 由应用生成并可能被覆盖；`.layeredread-overview.md` 是可通过界面编辑的统筹文档。不要把 `articles/` 注册为阅读库，也不要把自动生成的 `reading.md` 当成普通新文章重新同步。
 - 从应用删除文章后，归档目录保留并写入 `.deleted` 标记；重建脚本跳过有该标记的记录。不要把保留目录误认为仍在应用内。
@@ -87,7 +87,7 @@ curl -X POST http://127.0.0.1:8000/api/libraries/LIBRARY_ID/documents/batch \
   -H 'Content-Type: application/json' -d '{"document_ids":["DOCUMENT_ID"]}'
 ```
 
-`POST /api/libraries/{id}/sync` 同步库目录第一层的源文件；`PATCH /api/libraries/{id}` 可设置 `joint` 或保存 `overview`。仅在用户要求时调用这些写操作。需要创建其他名称的库时，先用 `GET /api/libraries/browse` 查看根目录，再通过 `POST /api/libraries` 传入根目录内的绝对路径和 `create_directory: true`。绝不要直接改写 `catalog.json` 或 `record.json` 来管理归类；应使用 API，以维护数据库和归档同步。导入会创建文档，已有文档应直接归类以免重复。操作后检查返回数据和服务日志，保留原始文件。
+`POST /api/libraries/{id}/sync` 同步库目录第一层的源文件；`PATCH /api/libraries/{id}` 可保存 `overview`；联合阅读应通过 `PATCH /api/documents/{id}/reading-context` 按文章设置。仅在用户要求时调用这些写操作。需要创建其他名称的库时，先用 `GET /api/libraries/browse` 查看根目录，再通过 `POST /api/libraries` 传入根目录内的绝对路径和 `create_directory: true`。绝不要直接改写 `catalog.json` 或 `record.json` 来管理归类；应使用 API，以维护数据库和归档同步。导入会创建文档，已有文档应直接归类以免重复。操作后检查返回数据和服务日志，保留原始文件。
 
 ## 核心不变量：系统未归档阅读库
 
@@ -113,7 +113,7 @@ This section describes the current implementation for users and future agents. T
 
 - `data/library/articles/<title>--<document-id>/` is the shared system-managed article pool. `record.json` contains structured article data, nodes, messages, notes, citations and library memberships. `reading.md`, `notes.md`, `profile.md` and `article.txt` are generated views. `source.pdf` and `source.html` are present only if a corresponding source copy is available.
 - A normal library is an actual folder under `data/library/`. Its `.layeredread-library.json` is a generated membership snapshot; `.layeredread-overview.md` is the user-editable overview. Folder names beginning with `.` may be hidden by Finder. Articles belong to libraries through database membership; organizing an existing reading does not physically place its article archive in each library. A reading may belong to multiple normal libraries.
-- `catalog.json` is a generated snapshot of settings and library IDs, names, absolute paths and joint-reading switches. Article memberships live in each `record.json`. The live app uses SQLite; index recovery needs the catalog. Do not manually edit or delete the catalog to organize files.
+- `catalog.json` is a generated snapshot of settings and library IDs, names, absolute paths and the legacy library-level joint-reading field. Article memberships live in each `record.json`. The live app uses SQLite; index recovery needs the catalog. Do not manually edit or delete the catalog to organize files.
 - `pre-migration-reading.db` is a one-time SQLite backup made before the first archive migration. It is not refreshed, does not include separate PDF/webpage files, and is not a replacement for ongoing backups. It is not scanned as a reading.
 - `data/pdfs/` and `data/webpages/` remain in use by the application. Do not remove them merely because article archives contain copies. Original file bytes are not guaranteed to exist for every import; retain original files separately. A deleted reading's archive remains with a `.deleted` marker and is skipped by index recovery.
 - External edits to generated Markdown and structured records are not imported; subsequent app updates may overwrite them. Do not register `articles/` as a library or re-import generated `reading.md` files as ordinary articles.
@@ -145,7 +145,7 @@ The command uses `catalog.json` and non-deleted `articles/*/record.json` files t
 
 ## Agent operations
 
-Only perform write operations at the user's request. `POST /api/libraries/default` creates or reuses an optional normal `默认阅读库` without assigning readings; `GET /api/libraries` and `GET /api/libraries/unfiled` inspect libraries and unfiled readings. `POST /api/libraries/{id}/documents/batch` with `{"document_ids":["..."]}` assigns selected existing readings without reimporting them. `POST /api/libraries/{id}/sync` synchronizes top-level files, and `PATCH /api/libraries/{id}` updates `joint` or `overview`. To create another library, browse with `GET /api/libraries/browse` and submit an absolute path under the root to `POST /api/libraries` with `create_directory: true`. Use the API, inspect results and logs, and retain originals rather than editing generated snapshots or SQL directly.
+Only perform write operations at the user's request. `POST /api/libraries/default` creates or reuses an optional normal `默认阅读库` without assigning readings; `GET /api/libraries` and `GET /api/libraries/unfiled` inspect libraries and unfiled readings. `POST /api/libraries/{id}/documents/batch` with `{"document_ids":["..."]}` assigns selected existing readings without reimporting them. `POST /api/libraries/{id}/sync` synchronizes top-level files, and `PATCH /api/libraries/{id}` updates `overview`; use `PATCH /api/documents/{id}/reading-context` for the per-paper joint-reading setting. To create another library, browse with `GET /api/libraries/browse` and submit an absolute path under the root to `POST /api/libraries` with `create_directory: true`. Use the API, inspect results and logs, and retain originals rather than editing generated snapshots or SQL directly.
 
 ## Core invariant: system Unfiled library
 
@@ -154,3 +154,10 @@ The system-managed `未归档阅读` library is distinct from the optional norma
 Every new or legacy reading without a normal library belongs to Unfiled. Adding any normal library automatically removes its Unfiled membership. Multiple normal memberships are allowed. Removing a non-final normal membership preserves the remaining ones; removing the final normal membership returns the reading to Unfiled. Deleting a document must not recreate it. Unfiled is maintained by the system: do not directly add/remove members, enable joint reading, or sync this directory as a source. Its folder is not the source-file store. `GET /api/libraries/unfiled` reports documents without normal membership; `system_unfiled` marks the special library in list/detail responses.
 
 Restart, upgrade and index recovery must preserve the system ID and reconcile missing or conflicting memberships without losing prior normal-library memberships. Snapshot memberships and catalog settings must match the database. SQLite triggers and startup reconciliation in `libraries.ensure_unfiled_library()` implement this today. A refactor may change the mechanism, but must enforce the invariant across every document creation, import, deletion, assignment, folder sync, recovery and agent path, not only in the UI. Test new readings, multiple normal memberships, removal of non-final and final memberships, deletion, restart, recovery, the Unfiled list and archived membership using isolated databases.
+
+
+## 按文章设置的联合阅读 / Per-paper joint reading
+
+联合阅读由 `documents.joint_reading` 控制，每次提问读取当前值；开启时检索该文章所属的所有普通阅读库（不含系统未归档库）。初次导入可同时指定一个普通库和开关，再发起首次自动对话。升级旧数据库时，属于至少一个旧版已开启联合阅读库的文章会一次性继承开启状态；此后按文章独立控制，旧版库级 `joint` 字段保留用于兼容但不再控制上下文。文章归档记录和索引恢复必须保留该字段；旧格式归档缺少此字段时根据旧库设置推断。
+
+Joint reading is controlled by `documents.joint_reading` and evaluated for each question. When enabled, it retrieves from all normal libraries containing that paper, excluding the system Unfiled library. Import can assign a normal library and set the switch before the first automatic question. A one-time upgrade carries forward the enabled state for papers in any previously enabled library; subsequent changes are per paper. The legacy library `joint` field remains for compatibility but no longer controls context. Article archives and index recovery must preserve the field; legacy records without it infer the value from the old library settings.

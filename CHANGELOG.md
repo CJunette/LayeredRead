@@ -4,6 +4,8 @@
 
 ### 中文
 
+- 联合阅读改为按文章开关；导入时可选择所属库和首次自动阅读的开关状态。
+
 - 新增本地阅读库工作空间，支持在 `data/library/` 内创建或关联目录、浏览文件、手动同步和设置统筹文档；统筹文档可由用户撰写或生成 AI 草稿。
 - 每篇阅读在共享 `data/library/articles/` 下有独立结构化记录和可读 Markdown；数据库保留完整运行时副本，并可从归档重建到新的目标目录。
 - 自动维护“未归档阅读”系统库：旧版无库阅读与新导入阅读进入该库；加入普通库后移出，从最后一个普通库移出后自动返回。保留已有的普通库归类。
@@ -15,6 +17,8 @@
 升级前请阅读 [升级指南](docs/UPGRADE_READING_LIBRARY.md)。完整存储约束和恢复说明见 [兼容与迁移文档](docs/LIBRARY_STORAGE_AND_MIGRATION.md)。
 
 ### English
+
+- Joint reading is now controlled per paper; import can select a library and configure the first automatic reading.
 
 - Added a local reading-library workspace to create or link folders inside `data/library/`, browse files, manually synchronize them, and write or generate a library overview.
 - Each reading has a structured record and readable Markdown in the shared `data/library/articles/` area. SQLite retains a complete working copy; archives can rebuild an index into a new destination.
